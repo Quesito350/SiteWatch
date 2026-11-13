@@ -1,0 +1,8 @@
+# Build context for deploy/Dockerfile.dev (the repository root): only the code and the package
+# lock (and the example inventory) go in - never .git, .env, dev-secrets/, site files or anything else.
+*
+!sitewatch
+!deploy/requirements.lock
+!examples/inventory.example.yaml
+**/__pycache__
+**/*.pyc

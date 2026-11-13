@@ -1,0 +1,4 @@
+2 5919b42fd8a005d1b7f09f99e71d3907b9e9c0dddac8829adfc0cb5c437c3462
+# Host version of the server-side files (compose.yaml, Dockerfile, sw_updater.py, the systemd units).
+# Bump the number whenever one of them changes: an update with a higher number needs install.sh.
+# The hash is checked by tests/test_deploy.py.

@@ -1,0 +1,102 @@
+# SiteWatch - test install (Docker Desktop on a test PC, or any Docker host). It pulls the
+# published image ghcr.io/quesito350/sitewatch (built by .github/workflows/image.yml), so no
+# Git and no build are needed: this file, .env and a site folder. Site servers do NOT use this
+# file: they use deploy/install.sh (deploy/compose.yaml), with the admin-approved updates.
+#
+#   first time:   put compose.yaml and .env (from .env.example) in a folder, and the site's
+#                 inventory.yaml in a "site" folder next to them, then:
+#                 docker compose up -d
+#   update:       docker compose pull
+#                 docker compose up -d
+#                 or once: powershell -ExecutionPolicy Bypass -File .\compose-updater.ps1 -Install - then the
+#                 Admin page checks (hourly / daily / weekly) and installs a new version by itself, with a
+#                 health check and a rollback (compose-updater.ps1, from deploy/, next to this file)
+#   admin password and logs:   docker compose logs app
+#   stop:         docker compose stop
+#   from a git checkout instead: docker compose -f compose.yaml -f compose.build.yaml up -d --build
+#
+#   NEVER run "docker compose down" with the -v / --volumes option: the named volumes hold the
+#   history (vmdata) and the event log + settings (appdata).
+#
+# ${SW_...} values come from .env next to this file (no secrets in it). Optional secrets go in
+# dev-secrets/secrets.env - see deploy/WINDOWS_TEST.md. Without site/inventory.yaml the demo site
+# is shown. The lock-down below is the same as on the site servers (a test checks they match).
+name: sitewatch-dev
+
+services:
+  app:
+    image: ghcr.io/quesito350/sitewatch:${SW_TAG:-latest}
+    pull_policy: missing                   # "docker compose pull" fetches a newer one
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"     # ping without root (0.6.0 drivers)
+    ports:
+      - "0.0.0.0:${SW_PORT:-8080}:8080"
+    environment:
+      SITEWATCH_MODE: ${SW_MODE:-sim}
+      SITEWATCH_DEPLOY: compose
+      SITEWATCH_UPDATER: ${SW_UPDATER:-}        # "host" once compose-updater.ps1 -Install ran on this PC
+      SITEWATCH_PUBLIC_URL: ${SW_PUBLIC_URL:-}
+      SITEWATCH_VM_URL: http://victoriametrics:8428
+      SITEWATCH_SECRETS: /run/sitewatch/secrets.env
+      SITEWATCH_RULES: /site/rules.yaml
+      SITEWATCH_DATA: /data
+      SW_SUBNET: ${SW_SUBNET:-172.29.251.0/24}
+      NO_PROXY: victoriametrics,localhost,127.0.0.1
+      no_proxy: victoriametrics,localhost,127.0.0.1
+    volumes:
+      - appdata:/data
+      - ./site:/site:ro                            # inventory.yaml (+ optional rules.yaml)
+      - ./dev-secrets:/run/sitewatch:ro          # optional secrets.env; a folder, so edits are seen
+      - ./updates:/data/updates                    # update requests for the PC's updater (compose-updater.ps1)
+    depends_on:
+      - victoriametrics
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 6s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    networks: [sw]
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.154.0
+    pull_policy: missing
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=31d
+      - -httpListenAddr=:8428
+      - -search.latencyOffset=5s
+      - -loggerLevel=WARN
+    # no published port: only the app reaches it, and it never clashes with an install.sh install
+    volumes:
+      - vmdata:/storage
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    networks: [sw]
+
+networks:
+  sw:
+    ipam:
+      config:
+        - subnet: ${SW_SUBNET:-172.29.251.0/24}      # one above the site servers' 172.29.250.0/24
+
+volumes:
+  appdata: {}
+  vmdata: {}

@@ -1,0 +1,87 @@
+# SiteWatch on a site server. install.sh copies this to /opt/sitewatch/compose.yaml.
+#
+#   NEVER run "docker compose down" with the -v / --volumes option: the named volumes hold the
+#   30 days of history (vmdata) and the event log + settings (appdata). To stop: docker compose stop
+#
+# ${SW_...} values come from /opt/sitewatch/.env (written by install.sh and sw_updater.py,
+# no secrets in it). Secrets are in /opt/sitewatch/secrets/secrets.env, read by the app itself.
+# Always run compose as:
+#   docker compose --project-directory /opt/sitewatch -f /opt/sitewatch/compose.yaml ...
+name: sitewatch
+
+services:
+  app:
+    image: sitewatch-app:${SW_VERSION:?SW_VERSION is set by install.sh}
+    pull_policy: never                     # built on this server, never pulled
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"     # ping without root (0.6.0 drivers)
+    ports:
+      - "0.0.0.0:${SW_PORT:-8080}:8080"
+    environment:
+      SITEWATCH_MODE: ${SW_MODE:-sim}
+      SITEWATCH_DEPLOY: docker
+      SITEWATCH_PUBLIC_URL: ${SW_PUBLIC_URL:-}
+      SITEWATCH_VM_URL: http://victoriametrics:8428
+      SITEWATCH_SECRETS: /run/sitewatch/secrets.env
+      SITEWATCH_RULES: /site/rules.yaml
+      SITEWATCH_DATA: /data
+      NO_PROXY: victoriametrics,localhost,127.0.0.1
+      no_proxy: victoriametrics,localhost,127.0.0.1
+    volumes:
+      - appdata:/data
+      - /var/lib/sitewatch/updates:/data/updates   # the only folder shared with the host updater
+      - ./site:/site:ro
+      - ./secrets:/run/sitewatch:ro                # a folder, so a rewritten secrets.env is seen
+    depends_on:
+      - victoriametrics
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 6s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    networks: [sw]
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.154.0
+    pull_policy: missing
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=31d
+      - -httpListenAddr=:8428
+      - -search.latencyOffset=5s
+      - -loggerLevel=WARN
+    ports:
+      - "127.0.0.1:8428:8428"              # this server only (Grafana later); never the site network
+    volumes:
+      - vmdata:/storage
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    networks: [sw]
+
+networks:
+  sw:
+    ipam:
+      config:
+        - subnet: ${SW_SUBNET:-172.29.250.0/24}
+
+volumes:
+  appdata: {}
+  vmdata: {}
