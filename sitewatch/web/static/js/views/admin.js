@@ -467,8 +467,27 @@ function discoveryPanel(nav, isAlive) {
         load();
       } catch (e) { setText(msg, e.message); scanOne.disabled = false; }
     } });
+    // 1.1.0: a device the scan cannot find (its firewall drops this server) - added by its address
+    const aType = h("select", { class: "btn", "aria-label": "Type" }, ...Object.entries(d.types).sort((a, b) => a[1].localeCompare(b[1]))
+      .map(([k, label]) => h("option", { value: k, text: label, selected: k === "mobius_server" })));
+    const aName = h("input", { type: "text", size: 18, maxlength: 60, placeholder: "e.g. Reach Stacker Validation", "aria-label": "Name" });
+    const aAddr = h("input", { type: "text", size: 14, placeholder: "e.g. 10.200.0.18", "aria-label": "Address" });
+    const aPorts = h("input", { type: "text", size: 12, value: "18080", "aria-label": "Ports to check" });
+    aType.addEventListener("change", () => { aPorts.value = { mobius_server: "18080", influxdb: "8086", host: "3389", allstop: "1883, 18083" }[aType.value] ?? ""; });
+    const aAdd = h("button", { class: "btn", type: "button", text: "Add", onclick: async () => {
+      aAdd.disabled = true;
+      try {
+        const r = await post("/api/admin/discovery/add-address", { address: aAddr.value.trim(), name: aName.value.trim(), type: aType.value,
+          ports: aPorts.value.split(/[\s,;]+/).filter(Boolean).map(Number) });
+        indexInventory(await get("/api/inventory"));
+        load({ text: `Added: ${aName.value.trim()} - checked from now on, in ${TAB_NAME[r.tab]}.`, href: `#/${r.tab}/${r.group}` });
+      } catch (e) { setText(msg, e.message); aAdd.disabled = false; }
+    } });
+    const portsLine = last && last.ports?.length ? h("p", { class: "muted small", text: `Each check on ${last.ranges[0].replace("/32", "")}: `
+      + last.ports.map((x) => `${x.port === "ping" ? "ping" : `port ${x.port}`} ${x.state}`).join(" · ") }) : null;
     append(box, [h("p", { text: summary }),
       last && last.ranges?.length ? h("p", { class: "muted small", text: `Ranges: ${last.ranges.join(", ")}` }) : null,
+      portsLine,
       d.running && d.progress ? h("p", { class: "ink2", text: `Scanning - ${d.progress.phase}: ${d.progress.done} of ${d.progress.total}` }) : null,
       h("div", { class: "actions-row" }, scan, csv),
       h("div", { class: "actions-row" }, one, scanOne,
@@ -479,6 +498,10 @@ function discoveryPanel(nav, isAlive) {
           h("small", { class: "muted", text: "Private ranges only. The networks around the inventory's devices and the "
             + "Sites sheet's Subnets are always scanned." })),
         h("label", { class: "field" }, h("span", { text: "Nightly at (site time, empty = off)" }), when), saveWhen),
+      h("div", { class: "actions-row add-addr" }, h("b", { text: "Add a device by address" }), aType, aName, aAddr,
+        h("label", { class: "field" }, h("span", { text: "Ports to check" }), aPorts), aAdd,
+        h("small", { class: "muted", text: "For a device the scan can't find (its firewall drops this server): "
+          + "it gets a card of its own and shows Offline until one of its ports answers." })),
       msg]);
     const list = (title, rows, cols, render, open = true) => {
       if (!rows.length) return;
@@ -503,8 +526,14 @@ function discoveryPanel(nav, isAlive) {
     list("Moved - followed to their new address", d.moves || [], ["Device", "From", "To", "When", "Known by"], (m) => h("tr", {},
       h("td", { text: m.name }), h("td", { class: "num", text: m.old || "–" }), h("td", { class: "num", text: m.new }),
       h("td", { class: "muted", text: fmtWhen(m.ts) }), h("td", { class: "muted", text: m.how })));
-    list("Added from the scan", items.filter((x) => x.outcome === "added"), ["What", "Address", "Now in the dashboard as"], (x) => h("tr", {},
-      what(x), h("td", { class: "num", text: x.address }), h("td", { text: x.comp_name || x.comp || "–" })), false);
+    // 1.1.0: every device added from the scan, with a card of its own or off the dashboard again
+    list("Added from the scan", d.added || [], ["What", "Name", "Address", "Card", ""], (a) => h("tr", {},
+      h("td", {}, h("b", { text: a.label })), h("td", { text: a.name }), h("td", { class: "num", text: a.address }),
+      h("td", {}, h("a", { href: `#/${a.tab}/${a.group_id}`, text: `${TAB_NAME[a.tab]} → ${a.group}` })),
+      h("td", {}, a.own ? null : h("button", { class: "btn", type: "button", text: "Own card", title: "Give it a card of its own",
+        onclick: () => addedAction(a, "own") }), " ",
+      h("button", { class: "linkish", type: "button", text: "Remove", onclick: () => addedAction(a, "remove") }))),
+    (d.added || []).length <= 12);
     list("Ignored", items.filter((x) => x.ignored), ["What", "Name", "Address", ""], (x) => h("tr", {}, what(x),
       h("td", { text: x.name || "–" }), h("td", { class: "num", text: x.address }),
       h("td", {}, h("button", { class: "linkish", type: "button", text: "Show again", onclick: () => ignore(x.key, false) }))), false);
@@ -515,6 +544,16 @@ function discoveryPanel(nav, isAlive) {
       h("td", {}, h("button", { class: "btn", type: "button", text: "Add…",
         onclick: () => addDialog({ ...o, type: "host", label: "Server or PC", how: o.how || [] }, d, nav, load) }))), (d.others || []).length <= 12);
     if (last && !last.error && !fresh.length && !changed.length) box.append(h("p", { class: "muted", text: "Nothing new to review." }));
+  }
+
+  async function addedAction(a, what) {
+    if (what === "remove" && !confirm(`Take ${a.name} (${a.address}) off the dashboard? Its history stays; the scan can find it again.`)) return;
+    try {
+      if (what === "own") await post(`/api/admin/discovery/added/${encodeURIComponent(a.comp)}/own`);
+      else await post(`/api/admin/discovery/added/${encodeURIComponent(a.comp)}`, undefined, "DELETE");
+      indexInventory(await get("/api/inventory"));
+      load({ text: what === "own" ? `${a.name} has a card of its own now.` : `${a.name} is off the dashboard.`, href: null });
+    } catch (e) { load({ text: e.message, href: null }); }
   }
 
   async function ignore(key, on) {
@@ -528,14 +567,13 @@ function discoveryPanel(nav, isAlive) {
 
 function addDialog(x, d, nav, done) {
   const roleKind = { mobius_server: "server", influxdb: "server", mobius_client: "client", gnss_base: "tower" };
-  const mobiusGroup = d.groups.find((g) => (x.type === "mobius_server" || x.type === "influxdb") && g.kind === "server");
   const name = h("input", { type: "text", value: x.name || `${x.label} ${x.address}`, maxlength: 60 });
   const type = h("select", { class: "btn" }, ...Object.entries(d.types).sort((a, b) => a[1].localeCompare(b[1]))
     .map(([k, label]) => h("option", { value: k, text: label, selected: k === x.type })));
   const group = h("select", { class: "btn" }, h("option", { value: "", text: "A new group…" }),
     ...["vehicles", "control", "infrastructure"].map((tab) => h("optgroup", { label: TAB_NAME[tab] },
-      ...d.groups.filter((g) => g.tab === tab).map((g) => h("option", { value: g.id, text: g.name, selected: g.id === mobiusGroup?.id })))));
-  const gname = h("input", { type: "text", value: x.name || "", maxlength: 60, placeholder: "e.g. Truck 14 or Mobius PC 2" });
+      ...d.groups.filter((g) => g.tab === tab).map((g) => h("option", { value: g.id, text: g.name })))));
+  const gname = h("input", { type: "text", value: x.name || `${x.label} ${x.address}`, maxlength: 60, placeholder: "e.g. Truck 14 or Mobius PC 2" });
   const kind = h("select", { class: "btn" }, ...d.kinds.map((k) => h("option", { value: k, text: k, selected: k === (roleKind[x.type] || "tower") })));
   const newBox = h("div", { class: "fields" }, h("label", { class: "field" }, h("span", { text: "New group name" }), gname),
     h("label", { class: "field" }, h("span", { text: "Kind" }), kind));

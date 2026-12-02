@@ -18,10 +18,11 @@
 // 0.9.9: `embedded` - the Overview's map: the same pins, links, vehicles, Layers and Fit the site, without the page
 // title and the side list. The map is always the live state, so the Map page is always Live (app.js).
 
-import { get } from "../api.js";
+import { get, post } from "../api.js";
 import { h, s, setClass, setText } from "../dom.js";
-import { fmtAgo, fmtWhen, STATUS_LABEL, statusName } from "../fmt.js";
+import { fmtAgo, fmtValue, fmtWhen, metricLevel, STATUS_LABEL, statusName } from "../fmt.js";
 import { isQuiet, setShowHidden, showHidden } from "../quiet.js";
+import { admin } from "../updates.js";
 import { dot } from "../status.js";
 import { node, store } from "../store.js";
 import { hideTip, showTip } from "../widgets/chart.js";
@@ -79,6 +80,7 @@ function metres(a, b) {
 }
 
 export function mapView(root, nav, { embedded = false } = {}) {
+  const where = embedded ? "overview" : "map";     // the Overview's map follows the Overview's Show / Hide (1.1.0)
   const note = h("div", { class: "map-note hidden", role: "status" });
   const side = h("aside", { class: "map-side panel pad" });
   const holder = h("div", { class: "map-holder" });
@@ -112,7 +114,7 @@ export function mapView(root, nav, { embedded = false } = {}) {
   let closeLayers = null;
   const isOn = (layer) => (defaultOff(layer) ? shownLayers.has(layer) : !hiddenLayers.has(layer));
   const hideParked = () => hiddenLayers.has("parked");
-  const away = (g) => (isQuiet(g, { always: true }) && !showHidden("map")) || !isOn(placeLayer(g));
+  const away = (g) => (isQuiet(g, { always: true }) && !showHidden(where)) || !isOn(placeLayer(g));
 
   function setLayer(layer, on) {
     const set = defaultOff(layer) ? shownLayers : hiddenLayers;
@@ -289,12 +291,17 @@ export function mapView(root, nav, { embedded = false } = {}) {
   }
 
   // the coverage areas, under the links and pins (0.10.0)
-  const covered = places.filter((g) => g.coverage_m > 0);
+  let covered = places.filter((g) => g.coverage_m > 0);
   const coverOf = {};              // group id -> { el (svg g), bands: [path], colour }
+  let coverLayer = null;
   const isSector = (g) => g.bearing != null && g.beamwidth != null && g.beamwidth < 360;
   function buildCover() {
+    coverLayer?.remove();
+    for (const k of Object.keys(coverOf)) delete coverOf[k];
+    covered = places.filter((g) => g.coverage_m > 0);
     if (!covered.length) return;
     const layer = s("g", { class: "map-cover" });
+    coverLayer = layer;
     map.overlay.prepend(layer);
     covered.forEach((g, i) => {
       const colour = COVER_COLOURS[i % COVER_COLOURS.length];
@@ -302,7 +309,7 @@ export function mapView(root, nav, { embedded = false } = {}) {
       const el = s("g", { class: "cover hidden" }, ...bands);
       const show = (e) => showTip(e.clientX, e.clientY, g.name, [
         { value: `${kmText(g.coverage_m / 1000)} range`, label: isSector(g) ? `sector ${Math.round(g.bearing)}° ± ${Math.round(g.beamwidth / 2)}°` : "all round" },
-        { value: "Planned", label: "from devices.xlsx, not measured" },
+        { value: "Planned", label: g.coverage_from === "map" ? "set on the map, not measured" : "from devices.xlsx, not measured" },
         [2, 4].includes(node(g.id).s) ? { value: STATUS_LABEL[statusName(node(g.id).s)], label: "no coverage now" } : null].filter(Boolean));
       el.addEventListener("mousemove", show);
       el.addEventListener("mouseleave", hideTip);
@@ -369,7 +376,9 @@ export function mapView(root, nav, { embedded = false } = {}) {
       const key = `g:${g.id}`;
       const pos = shown(key, vehiclePos(g));
       const off = !!pos && parked(g);
-      const hidden = !pos || (off ? hide : !isOn("running"));
+      // 1.1.0: a vehicle gone quiet (no answer for the hide time) leaves the map too, unless Show them
+      const gone = isQuiet(g, { always: true }) && !showHidden(where);
+      const hidden = !pos || gone || (off ? hide : !isOn("running"));
       pin.btn.classList.toggle("hidden", hidden);
       pin.btn.classList.toggle("parked", off);
       if (pos) {
@@ -415,18 +424,72 @@ export function mapView(root, nav, { embedded = false } = {}) {
     for (const [gid, c] of Object.entries(coverOf)) c.el.classList.toggle("down", [2, 4].includes(node(gid).s));
     for (const l of lines) {
       const worst = Math.max(...l.comps.map((c) => node(c).s));
-      setClass(l.el, "s-", statusName(worst));
-      l.el.classList.toggle("down", worst === 2 || worst === 4);
+      const down = l.comps.some((c) => node(c).m?.tachyon_link_up === 0) || worst === 2;
+      // 1.1.0: a 60 GHz link in its quality's colour (the worse end), blue / green / yellow / red
+      const qs = l.comps.map((c) => node(c).m?.tachyon_link_quality).filter((q) => q != null);
+      setClass(l.el, "s-", !down && qs.length ? metricLevel("tachyon_link_quality", Math.min(...qs)) : statusName(worst));
+      l.el.classList.toggle("down", down || worst === 4 && !qs.length);
+      l.el.querySelector("title")?.remove();
+      if (qs.length && !down) {
+        const t = s("title");
+        t.textContent = `60 GHz link: ${fmtValue("tachyon_link_quality", Math.min(...qs))}`;
+        l.el.append(t);
+      }
     }
   }
 
   const goTo = (g) => h("a", { href: `#/${g.tab}/${g.id}`, text: g.name,
     onclick: (e) => { e.preventDefault(); nav(`#/${g.tab}/${g.id}`); } });
 
+  // 1.1.0: an admin sets a place's planned coverage right here (site settings; it wins over devices.xlsx)
+  function coverageEditor() {
+    if (!admin.signedIn) return null;
+    const choices = places.filter((g) => g.kind !== "core");
+    if (!choices.length) return null;
+    const pick = h("select", { class: "btn", "aria-label": "Place" }, ...choices.map((g) => h("option", { value: g.id, text: g.name })));
+    const rng = h("input", { type: "number", min: 10, max: 20000, step: 10, size: 6, "aria-label": "Range in metres" });
+    const brg = h("input", { type: "number", min: 0, max: 359, size: 4, placeholder: "all round", "aria-label": "Bearing in degrees" });
+    const beam = h("input", { type: "number", min: 1, max: 360, size: 4, placeholder: "all round", "aria-label": "Beam width in degrees" });
+    const msg = h("p", { class: "form-msg small", role: "status" });
+    const fill = () => {
+      const g = store.groups[pick.value];
+      rng.value = g?.coverage_m ?? "";
+      brg.value = g?.bearing ?? "";
+      beam.value = g?.beamwidth ?? "";
+      setText(msg, "");
+    };
+    pick.addEventListener("change", fill);
+    const send = async (clear) => {
+      const g = store.groups[pick.value];
+      try {
+        const num = (x) => (x.value === "" ? null : Number(x.value));
+        const r = await post("/api/admin/coverage", { group: g.id, range_m: clear ? null : num(rng), bearing: clear ? null : num(brg),
+          beam: clear ? null : num(beam) }, "PUT");
+        const c = r.coverage;
+        Object.assign(g, c ? { coverage_m: c.range_m, bearing: c.bearing ?? null, beamwidth: c.beam ?? null, coverage_from: "map" }
+          : { coverage_m: null, bearing: null, beamwidth: null, coverage_from: null });
+        if (c) setLayer(`cov:${g.id}`, true);
+        buildCover();
+        map.render();
+        fillSide();
+      } catch (e) { setText(msg, e.message); }
+    };
+    fill();
+    return h("div", { class: "map-coverage-edit" }, h("h2", { text: "Coverage (admin)" }),
+      h("p", { class: "muted small", text: "A place's planned range. For a sector antenna, its bearing (0 = north) and beam width; "
+        + "leave both empty for all round." }),
+      h("div", { class: "fields" }, h("label", { class: "field" }, h("span", { text: "Place" }), pick),
+        h("label", { class: "field" }, h("span", { text: "Range (m)" }), rng),
+        h("label", { class: "field" }, h("span", { text: "Bearing (°)" }), brg),
+        h("label", { class: "field" }, h("span", { text: "Beam width (°)" }), beam)),
+      h("div", { class: "actions-row" }, h("button", { type: "button", class: "btn primary", text: "Save", onclick: () => send(false) }),
+        h("button", { type: "button", class: "linkish", text: "Clear", onclick: () => send(true) })), msg);
+  }
+
   function fillSide() {
     if (embedded) return;                        // the Overview's map has no side list
-    const quiet = places.filter((g) => isQuiet(g, { always: true }));
-    const hiding = !showHidden("map");
+    const quiet = [...places, ...vehicles.filter((g) => vehiclePos(g))].filter((g) => isQuiet(g, { always: true }));
+    const hiding = !showHidden(where);
     const others = foreign();
     const parkedOnes = [...vehicles.filter((g) => vehiclePos(g) && parked(g)), ...others.filter((v) => !v.live)];
     const hideP = hideParked();
@@ -438,9 +501,10 @@ export function mapView(root, nav, { embedded = false } = {}) {
       h("h2", { text: "Legend" }),
       h("ul", { class: "plain map-legend" }, ...["ok", "warning", "critical", "offline", "unknown"].map((st) =>
         h("li", {}, dot(["ok", "unknown", "offline", "warning", "critical"].indexOf(st)), STATUS_LABEL[st]))),
-      covered.length ? h("p", { class: "muted small", text: "Coverage areas (Layers → Coverage) are each tower's planned range from "
-        + "devices.xlsx (Coverage m), not a measurement: strong to half the range, fair to 80 %, then the edge. Dashed grey = "
-        + "the tower is down." }) : null,
+      covered.length ? h("p", { class: "muted small", text: "Coverage areas (Layers → Coverage) are each tower's planned range - "
+        + "set below by an admin, or in devices.xlsx (Coverage m) - not a measurement: strong to half the range, fair to 80 %, "
+        + "then the edge. Dashed grey = the tower is down." }) : null,
+      coverageEditor(),
       h("p", { class: "muted small", text: "Lines are 60 GHz links. Vehicles are where their GPS (in Mobius) last put "
         + "them: faded = parked, at its last position. Grey = in Mobius, not in the inventory." }),
       parkedOnes.length ? h("div", { class: "map-parked" },
@@ -470,7 +534,7 @@ export function mapView(root, nav, { embedded = false } = {}) {
         h("h2", { text: `Gone quiet (${quiet.length})` }),
         h("p", { class: "muted small", text: hiding ? "No answer for a while - left off the map, as in Live." : "Shown on the map." }),
         h("button", { type: "button", class: "btn", text: hiding ? "Show them" : "Hide them",
-          onclick: () => { setShowHidden("map", hiding); fillSide(); map?.render(); } })) : null,
+          onclick: () => { setShowHidden(where, hiding); fillSide(); map?.render(); } })) : null,
     ].filter(Boolean));
   }
 
@@ -585,7 +649,9 @@ export function mapView(root, nav, { embedded = false } = {}) {
         row("parked", "Parked (faded)", parkedN),
         fleet.enabled ? row("foreign", "Not in the inventory (grey)", others.filter((v) => !v.simulated).length) : null,
         others.some((v) => v.simulated) ? row("simulated", "Mobius simulator", others.filter((v) => v.simulated).length) : null,
-        covered.length ? h("h3", { text: "Coverage (planned)" }) : null,
+        h("h3", { text: "Coverage (planned)" }),
+        covered.length ? null : h("p", { class: "muted small", text: "No range set yet - as admin, set one in the map's side panel "
+          + "(Coverage), or Coverage m in devices.xlsx." }),
         covered.length ? h("div", { class: "cover-all" },
           h("button", { type: "button", class: "linkish", text: "All", onclick: () => { covered.forEach((g) => setLayer(`cov:${g.id}`, true)); fill(); } }),
           h("button", { type: "button", class: "linkish", text: "None", onclick: () => { covered.forEach((g) => setLayer(`cov:${g.id}`, false)); fill(); } })) : null,

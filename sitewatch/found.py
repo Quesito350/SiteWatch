@@ -32,6 +32,10 @@ log = logging.getLogger("sitewatch.discovery")
 
 TAB_KEYS = {"vehicles": "vehicles", "control": "control_room", "infrastructure": "infrastructure"}
 KINDS = ["vehicle", "trailer", "cow", "tower", "building", "repeater", "core", "server", "client"]
+ONE_TIMEOUT_S = 3.0             # one address (1.1.0): a slow route gets 3 s a port, not the range scan's 1 s
+PORT_WORDS = {"open": "open", "refused": "refused - the host is there, the port is closed", "timeout": "no answer",
+              "error": "no route"}
+SERVER_TYPES = ("mobius_server", "influxdb", "host", "mobius_client", "allstop")
 PING_FREE = (3389, 22, 443, 80, 5985, 445)      # a host that blocks ping: checked on the first two of these it has open (1.0.0)
 KEEP_NEW_S = 7 * 86400          # a new device not seen again stays on the list this long
 MAX_OTHERS = 300
@@ -110,6 +114,62 @@ def _fill_group(raw: dict, e: dict) -> None:
                 g[k] = grp[k]
 
 
+OWN_CARD_TYPES = ("mobius_server", "influxdb")    # a server of its own: its own card in the Control Room (1.1.0)
+
+
+def _ids_of(raw: dict, entries: list[dict]) -> set:
+    ids = set()
+    for key in TAB_KEYS.values():
+        for g in raw.get(key) or []:
+            ids.add(g.get("id"))
+            ids.update(c.get("id") for c in g.get("components") or g.get("devices") or [])
+    for e in entries:
+        ids.add((e.get("group") or {}).get("id"))
+        ids.add((e.get("component") or {}).get("id"))
+    return ids
+
+
+def own_group(c: dict, ids: set, kind: str = "server") -> dict:
+    """A card of its own for an added device, named after it (its id never clashes)."""
+    from .importers.build import slug
+    name = (c.get("name") or f"{c.get('type')} {c.get('host')}").strip()[:60]
+    gid, i = slug(name), 2
+    while gid in ids:
+        gid, i = f"{slug(name)}-{i}", i + 1
+    ids.add(gid)
+    return {"id": gid, "name": name, "kind": kind}
+
+
+def own_cards(raw: dict, entries: list[dict]) -> tuple[list[dict], list[str]]:
+    """1.1.0, once: a Mobius server or InfluxDB added from the scan into a card of the site inventory (the Add
+    dialog offered the Mobius Server card) gets a card of its own; a second copy of the same address and type is
+    dropped. Device ids stay, so their history does too."""
+    site_groups = {g.get("id") for key in TAB_KEYS.values() for g in raw.get(key) or []}
+    ids = _ids_of(raw, entries)
+    out, seen, moved, dropped = [], set(), 0, 0
+    for e in entries:
+        c = e.get("component") or {}
+        place = (c.get("host"), c.get("type"))
+        if c.get("host") and place in seen:
+            dropped += 1
+            continue
+        if c.get("host"):
+            seen.add(place)
+        if c.get("type") in OWN_CARD_TYPES and (e.get("group") or {}).get("id") in site_groups:
+            e = {**e, "tab": "control", "group": own_group(c, ids)}
+            moved += 1
+        out.append(e)
+    lines = []
+    if moved:
+        lines.append(f"{moved} Mobius server{'s' if moved != 1 else ''} added from the network scan now "
+                     f"{'have a card' if moved != 1 else 'has a card'} of {'their' if moved != 1 else 'its'} own "
+                     "in the Control Room")
+    if dropped:
+        lines.append(f"{dropped} second cop{'ies' if dropped != 1 else 'y'} of a device added from the network scan "
+                     "removed (the same address and type twice)")
+    return out, lines
+
+
 def apply_overlay(inv, overlay: dict) -> tuple[dict, list[str]]:
     """Point followed devices at their new address. Returns the entries still needed."""
     keep, notes = {}, []
@@ -135,7 +195,13 @@ def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=N
     `mobius`: the vehicles straight from Mobius (mobius_vehicles.MobiusVehicles, 0.9.7)."""
     added = added or _state(data_dir, "added.json", {"entries": []})
     entries = added.get("entries") or []
-    raw, kept, changes = merge_added(load_raw(path), entries)
+    site = load_raw(path)
+    first: list[str] = []
+    if not added.get("own_cards"):                  # 1.1.0, once: added servers into their own cards
+        entries, first = own_cards(site, entries)
+        added.update(entries=entries, own_cards=True)
+    raw, kept, changes = merge_added(site, entries)
+    changes = first + changes
     if len(kept) != len(entries):
         added.update(entries=kept)
     if mobius is not None:
@@ -149,6 +215,24 @@ def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=N
     if keep != ov.data:
         ov.replace(keep)
     return inv, base, changes + more
+
+
+async def port_report(address: str, can_ping: bool, ports) -> list[dict]:
+    """What each check did on one address (1.1.0): ping, the Mobius and InfluxDB ports, the usual server ports."""
+    from . import discovery as D             # the scan's own checks (tests replace them there)
+    plist = [ports.mobius, ports.influx, *[p for p in ports.alive_extra if p not in (ports.mobius, ports.influx)]]
+    jobs = [D.tcp_check(address, p, ONE_TIMEOUT_S) for p in plist]
+    if can_ping:
+        jobs.append(D.ping(address, 2))
+    got = await asyncio.gather(*jobs, return_exceptions=True)
+    out = []
+    if can_ping:
+        r = got[-1]
+        out.append({"port": "ping", "state": "answered" if not isinstance(r, BaseException) and r else "no answer"})
+    for p, r in zip(plist, got):
+        st = "error" if isinstance(r, BaseException) else r[0]
+        out.append({"port": p, "state": PORT_WORDS.get(st, st)})
+    return out
 
 
 # -- the service -------------------------------------------------------------------------------
@@ -200,14 +284,19 @@ class Discovery:
             nets = [ipaddress.ip_network(f"{address}/32")] if address else self.nets()
             last["ranges"] = [str(n) for n in nets]
             kw = {"ports": self.ports} if self.ports else {}
+            if address:
+                kw["timeout"] = ONE_TIMEOUT_S
             self.scanner = Scanner(site_logins(self.rt.inv), can_ping=self.rt.can_ping, **kw)
             found, tried = await asyncio.wait_for(self.scanner.run(nets), SCAN_LIMIT_S)
             last["addresses"], last["answered"] = tried, len(found)
             last["counts"] = self.apply(found, t0, partial=bool(address))
+            if address:                          # 1.1.0: what each check did
+                last["ports"] = await port_report(address, self.rt.can_ping, self.ports or Scanner(()).ports)
             if address and not found:
-                ports = ", ".join(str(p) for p in Scanner(()).ports.alive_extra)
-                last["error"] = (f"{address} did not answer a ping or ports 18080, 8086, {ports} from this server - a firewall "
-                                 "drops everything, or this server has no route to that network")
+                said = "; ".join(f"{x['port']}: {x['state']}" for x in last["ports"])
+                last["error"] = (f"{address} did not answer from this server ({said}) - a firewall drops what this "
+                                 "server sends, or it has no route to that network. Add a device by address still "
+                                 "watches it: it shows Offline until a port answers")
         except ScanError as e:
             last["error"] = str(e)
         except (TimeoutError, asyncio.TimeoutError):
@@ -305,6 +394,9 @@ class Discovery:
         if ctype not in TYPES:
             raise ValueError(f"unknown type '{ctype}'")
         inv = self.rt.inv
+        same = next((c for c in inv.comps.values() if c.host == it["address"] and c.type == ctype), None)
+        if same is not None:                     # 1.1.0: never the same device twice
+            raise ValueError(f"{it['address']} is already on the dashboard as {inv.node_name(same.id)}")
         ids = set(inv.comps) | set(inv.groups)
         if group_id:
             if group_id not in inv.groups:
@@ -359,6 +451,112 @@ class Discovery:
         self.state.update(items=items, others=others)
         return cid
 
+    def add_address(self, address: str, *, name: str, ctype: str, ports=(), who: str = "") -> str:
+        """1.1.0: a device the scan cannot find (its firewall drops this server) - added by its address, with a
+        card of its own, checked by its ports from now on (Offline until one answers)."""
+        from .importers.build import TYPE_CHECKS, slug
+        ip = _ip(address)
+        if ip is None or ip.version != 4 or not is_private(ipaddress.ip_network(f"{ip}/32"), self.allow_loopback):
+            raise ValueError("give one private IPv4 address, e.g. 10.200.0.15")
+        address = str(ip)
+        name = (name or "").strip()[:60]
+        if not name:
+            raise ValueError("give it a name")
+        if ctype not in TYPES:
+            raise ValueError(f"unknown type '{ctype}'")
+        try:
+            plist = sorted({int(p) for p in ports if str(p).strip()})
+        except ValueError:
+            raise ValueError("ports are numbers, e.g. 18080, 3389") from None
+        if any(not 0 < p < 65536 for p in plist) or len(plist) > 6:
+            raise ValueError("up to 6 ports, each 1-65535")
+        inv = self.rt.inv
+        same = next((c for c in inv.comps.values() if c.host == address and c.type == ctype), None)
+        if same is not None:
+            raise ValueError(f"{address} is already on the dashboard as {inv.node_name(same.id)}")
+        entries = list(self.added.get("entries") or [])
+        ids = set(inv.comps) | set(inv.groups) | _ids_of({}, entries)
+        kind = "server" if ctype in SERVER_TYPES else "tower"
+        group = own_group({"name": name, "type": ctype, "host": address}, ids, kind)
+        base = slug(f"{group['id']}-{ctype}", 59)
+        cid, i = base, 2
+        while cid in ids:
+            cid, i = f"{base}-{i}", i + 1
+        checks = [f"tcp:{p}" for p in plist] or list(TYPE_CHECKS.get(ctype) or [])
+        comp = {"id": cid, "type": ctype, "name": name, "host": address}
+        if checks:
+            comp["checks"] = checks
+        if ctype == "allstop":                    # its API key: named here, typed into secrets.env (never a file)
+            from .drivers.allstop import DEFAULT_KEY_REF, DEFAULT_SECRET_REF
+            comp.update(api_key_ref=DEFAULT_KEY_REF, api_secret_ref=DEFAULT_SECRET_REF)
+        entries.append({"key": f"addr:{address}:{ctype}", "tab": tab_of_kind(kind), "group": group, "component": comp,
+                        "ts": time.time(), "by": who})
+        self.added.update(entries=entries)
+        self._reload()
+        if cid not in self.rt.inv.comps:
+            self.added.update(entries=[e for e in self.added.get("entries") or [] if (e.get("component") or {}).get("id") != cid])
+            raise ValueError("it could not be added to the inventory")
+        return cid
+
+    # -- added devices (1.1.0): a card of their own, or off the dashboard again ----------------------
+    def _entry(self, cid: str) -> tuple[list[dict], int]:
+        entries = list(self.added.get("entries") or [])
+        i = next((n for n, e in enumerate(entries) if (e.get("component") or {}).get("id") == cid), None)
+        if i is None:
+            raise ValueError("that device was not added from the network scan")
+        return entries, i
+
+    def _reload(self) -> None:
+        new_inv, base_hosts, changes = load_site_inventory(self.rt.settings.inventory, self.rt.settings.data_dir,
+                                                           added=self.added, mobius=self.rt.mobius_vehicles)
+        for text in changes:
+            self.rt.events.add_system_event(time.time(), "discovery", text)
+        self.rt.swap_inventory(new_inv, base_hosts)
+
+    def own_card(self, cid: str) -> str:
+        entries, i = self._entry(cid)
+        inv = self.rt.inv
+        gid = inv.comp_group.get(cid)
+        if gid and len(inv.groups[gid].components) == 1:
+            raise ValueError("it already has a card of its own")
+        e = entries[i]
+        c = e.get("component") or {}
+        kind = "server" if c.get("type") in OWN_CARD_TYPES + ("host", "mobius_client") else (e.get("group") or {}).get("kind") or "tower"
+        if kind not in KINDS:
+            kind = "server"
+        entries[i] = {**e, "tab": tab_of_kind(kind),
+                      "group": own_group(c, set(inv.comps) | set(inv.groups) | _ids_of({}, entries), kind)}
+        self.added.update(entries=entries)
+        self._reload()
+        return entries[i]["group"]["id"]
+
+    def remove_added(self, cid: str) -> str:
+        entries, i = self._entry(cid)
+        e = entries.pop(i)
+        self.added.update(entries=entries)
+        items = dict(self.state.get("items") or {})
+        it = items.get(e.get("key") or "")
+        if it is not None and it.get("outcome") == "added":     # back on the New list, can be added again
+            it["outcome"], it["comp"] = "new", None
+            self.state.update(items=items)
+        self._reload()
+        c = e.get("component") or {}
+        return f"{c.get('name') or cid} ({c.get('host')})"
+
+    def added_list(self) -> list[dict]:
+        inv = self.rt.inv
+        out = []
+        for e in self.added.get("entries") or []:
+            c = e.get("component") or {}
+            if not c.get("id") or c["id"] not in inv.comps:
+                continue
+            gid = inv.comp_group[c["id"]]
+            out.append({"comp": c["id"], "name": c.get("name") or c["id"], "address": c.get("host") or "",
+                        "label": ROLE_LABEL.get(c.get("type"), c.get("type")), "group": inv.groups[gid].name,
+                        "group_id": gid, "tab": inv.group_tab[gid], "own": len(inv.groups[gid].components) == 1,
+                        "by": e.get("by") or "", "ts": e.get("ts")})
+        return out
+
     # -- what the Admin page shows -------------------------------------------------------------
     def public(self) -> dict:
         st = self.state.data
@@ -378,7 +576,7 @@ class Discovery:
                 "moves": list(reversed(st.get("moves") or []))[:20], "others": st.get("others") or [],
                 "groups": [{"id": g.id, "name": g.name, "kind": g.kind, "tab": inv.group_tab[g.id]}
                            for g in inv.groups.values()],
-                "kinds": KINDS, "types": {k: t.label for k, t in TYPES.items()}}
+                "kinds": KINDS, "types": {k: t.label for k, t in TYPES.items()}, "added": self.added_list()}
 
     def export_csv(self) -> str:
         """The new devices as rows for `import-devices` (then build-inventory), so devices.xlsx catches up."""

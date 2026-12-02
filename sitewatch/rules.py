@@ -172,7 +172,8 @@ class RuleSet:
             table = {str(k): v2 for k, v2 in rule["enum"].items()}
             code = str(int(round(v)))
             lvl = LEVEL[str(table.get(code, table.get("*", "ok"))).lower()]
-            return self._sustain(lvl, mm, ts, rule, f"{label}: {fmt_value(m.name, v)}")
+            why = f"{label}: {fmt_value(m.name, v)}" + (f" - {m.note}" if m.note else "")
+            return self._sustain(lvl, mm, ts, rule, why)
         # thresholds with hysteresis
         lvl, why = Status.OK, ""
         for key, status, high in (("crit", Status.CRITICAL, True), ("low_crit", Status.CRITICAL, False),

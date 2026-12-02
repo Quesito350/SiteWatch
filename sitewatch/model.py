@@ -34,6 +34,7 @@ class Metric:
     name: str
     value: float
     labels: dict[str, str] = field(default_factory=dict)
+    note: str = field(default="", compare=False)   # 1.1.0: said after a state's label in the reason, never stored
 
     @property
     def key(self) -> str:

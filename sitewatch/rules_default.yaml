@@ -21,7 +21,8 @@ metrics:
   mobius_radio_rtt_ms:    {warn: 250, crit: 500}
   tcp_ms:                 {warn: 500, crit: 2000}
   port_up:                {zero: warning}          # a port listed in `checks` that does not open
-  read_ok:                {zero: warning}          # the device answers, but its reader cannot read it
+  read_ok:                {zero: warning, for: 5m} # the device answers, but its reader cannot read it - for 5 min
+                                                   # (1.1.0: one missed answer from a moving radio is no warning)
 
   # ASI VCU - Mobius CommunicationTelemetryItems bands (Degraded 250 ms, VeryPoor 1000 ms)
   vcu_communicating:      {zero: offline}
@@ -73,13 +74,15 @@ metrics:
   starlink_obstructed_pct: {warn: 2, crit: 10}
   starlink_alerts:        {warn: 1}
 
-  # Tachyon 60 GHz (a link with an install RSSI warns 6 dB / goes critical 12 dB below it).
-  # Link down = Warning: at Mendon management also runs over the Rajant mesh, so the trailer
+  # Tachyon 60 GHz. Link down = Warning: at Mendon management also runs over the Rajant mesh, so the trailer
   # stays reachable - redundancy is lost, not the trailer. Make it critical for sites without a mesh.
   tachyon_link_up:        {zero: warning}
-  tachyon_rssi_dbm:       {low_warn: -60, low_crit: -68}
-  tachyon_snr_db:         {low_warn: 15, low_crit: 8}
-  tachyon_tx_mcs:         {low_warn: 6, low_crit: 3}
+  # All-Stop broker (1.1.0): its EMQX API not answering for a minute is Critical; a vehicle not connected is
+  # no alarm (it may be parked) - the card and the vehicle's own card show it
+  allstop_api_ok:         {zero: critical, for: 1m}
+  # 1.1.0: the link's quality from Casey's table (link_quality.py) - the worst of RSSI, SNR and MCS:
+  # 4 Excellent, 3 Good, 2 Marginal (Warning), 1 Near drop (Critical), held 2 min so a dip doesn't flap.
+  tachyon_link_quality:   {enum: {"4": ok, "3": ok, "2": warning, "1": critical}, for: 2m}
   tachyon_radio_temp_c:   {warn: 75, crit: 85}
 
   # Ubiquiti

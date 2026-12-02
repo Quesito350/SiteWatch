@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from .. import TOOL_NAME, __version__
-from .. import feedback as fb, logbuffer, problem_report, problem_ticket as pt
+from .. import feedback as fb, link_quality, logbuffer, problem_report, problem_ticket as pt
 from ..auth import COOKIE
 from .admin import client_ip, same_origin, secret_list
 from ..catalog import catalog_json
@@ -108,7 +108,7 @@ async def meta(request: Request):
             "backfill": {"pct": round(r.progress.pct, 1), "done": r.progress.done},
             "history_days": r.settings.history_days,
             "statuses": STATUS_NAMES, "catalog": catalog_json(), "thresholds": r.rules.thresholds_json(),
-            "enum_rules": r.rules.enum_rules_json(), "started": r.started,
+            "enum_rules": r.rules.enum_rules_json(), "link_quality": link_quality.public(), "started": r.started,
             "hide_quiet": {"min": r.settings_state.get("hide_quiet_min", 60),
                            "tabs": r.settings_state.get("hide_quiet_tabs", [])},
             "mobius_explore": r.mobius is not None,
@@ -202,7 +202,15 @@ async def changelog():
 
 @router.get("/inventory")
 async def inventory(request: Request):
-    return rt(request).inv.public_tree()
+    r = rt(request)
+    tree = r.inv.public_tree()
+    cov = (r.settings_state.get("coverage") or {}) if r.settings_state is not None else {}
+    for tab in tree["tabs"]:                  # 1.1.0: a range set on the map wins over devices.xlsx
+        for g in tab["groups"]:
+            c = cov.get(g["id"])
+            if c:
+                g.update(coverage_m=c["range_m"], bearing=c.get("bearing"), beamwidth=c.get("beam"), coverage_from="map")
+    return tree
 
 
 @router.get("/live")

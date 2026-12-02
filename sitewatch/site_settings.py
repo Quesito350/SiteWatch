@@ -37,6 +37,7 @@ DEFAULTS: dict[str, Any] = {
     "discovery_ranges": [],          # networks the scan covers on top of the inventory's own (Admin page)
     "ncr_url": "",                   # 0.10.0: the Support and Test Tickets page Report a problem opens (problem_ticket.py)
     "ncr_location": "",              # its Location for this site ("" = guessed from the site's name)
+    "coverage": {},                  # 1.1.0: group id -> {range_m, bearing, beam} set on the map (wins over devices.xlsx)
 }
 HIDE_TABS = ("vehicles", "control", "infrastructure")
 _EMAIL = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
@@ -129,6 +130,10 @@ def validate(patch: dict[str, Any]) -> dict[str, Any]:
             out[key] = [t for t in HIDE_TABS if t in items]
         elif key == "discovery_ranges":
             out[key] = _scan_ranges(value)
+        elif key == "coverage":
+            if not isinstance(value, dict) or len(value) > 200:
+                raise ValueError("coverage: {group id: {range_m, bearing, beam}}")
+            out[key] = {str(k)[:80]: coverage_spec(v) for k, v in value.items()}
         elif key == "ncr_url":
             v = str(value or "").strip()
             if v and (not re.match(r"^https://[^\s<>\"#]+$", v) or len(v) > 300):
@@ -144,6 +149,31 @@ def validate(patch: dict[str, Any]) -> dict[str, Any]:
             if v and not re.match(r"^https?://[^\s<>\"]+$", v):
                 raise ValueError("dashboard_url: starts with http:// or https://")
             out[key] = v
+    return out
+
+
+def coverage_spec(v) -> dict:
+    """One place's planned coverage (1.1.0): range 10-20,000 m; for a sector, a bearing 0-359 and a beam 1-360."""
+    if not isinstance(v, dict):
+        raise ValueError("coverage: a range in metres, and a bearing and beam width for a sector")
+    try:
+        rng = float(v.get("range_m"))
+    except (TypeError, ValueError):
+        raise ValueError("coverage: the range is a number of metres") from None
+    if not 10 <= rng <= 20000:
+        raise ValueError("coverage: the range is 10 to 20,000 m")
+    bearing, beam = v.get("bearing"), v.get("beam")
+    if (bearing in (None, "")) != (beam in (None, "")):
+        raise ValueError("coverage: a sector needs both a bearing and a beam width (or neither, for all round)")
+    out = {"range_m": round(rng)}
+    if bearing not in (None, ""):
+        try:
+            b, w = float(bearing), float(beam)
+        except (TypeError, ValueError):
+            raise ValueError("coverage: the bearing and beam width are degrees") from None
+        if not 0 <= b < 360 or not 1 <= w <= 360:
+            raise ValueError("coverage: the bearing is 0-359 degrees, the beam width 1-360")
+        out.update(bearing=round(b), beam=round(w))
     return out
 
 

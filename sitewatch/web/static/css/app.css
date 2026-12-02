@@ -800,3 +800,31 @@ body.wall .split-h { margin: 0 0 4px; }
   .home-panels { grid-template-columns: 1fr !important; gap: 12px; }
   .home-panels > .split-v { display: none; }
 }
+
+/* ---------- 1.1.0: Tachyon link quality - Casey's table (link_quality.py) ---------- */
+:root { --q-excellent: #2f80ed; }
+.mdot.s-q-excellent { background: var(--q-excellent); }
+.mdot.s-q-good { background: var(--s-ok); }
+.mdot.s-q-marginal { background: var(--s-warning); }
+.mdot.s-q-neardrop { background: var(--s-critical); }
+.qchip { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 0.85em; color: #fff; line-height: 1.5; }
+.qchip.s-q-excellent { background: var(--q-excellent); }
+.qchip.s-q-good { background: var(--s-ok); }
+.qchip.s-q-marginal { background: var(--s-warning); color: #1a1a1a; }
+.qchip.s-q-neardrop { background: var(--s-critical); }
+.map-link.s-q-excellent { stroke: var(--q-excellent); }
+.map-link.s-q-good { stroke: var(--s-ok); }
+.map-link.s-q-marginal { stroke: var(--s-warning); }
+.map-link.s-q-neardrop { stroke: var(--s-critical); }
+
+/* ---------- 1.1.0: Order by status | As listed (js/order.js) ---------- */
+.order-toggle { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; align-self: center; }
+.order-toggle .btn { padding: 3px 9px; }
+.order-toggle .btn[aria-pressed="true"] { background: var(--asi-blue); color: #fff; border-color: var(--asi-blue); }
+
+/* ---------- 1.1.0: All-Stop on the vehicle cards (js/allstop.js) ---------- */
+.as-line { font-size: 12px; color: var(--muted); margin: 2px 0 4px; }
+.as-line::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px;
+  background: var(--s-offline); vertical-align: middle; }
+.as-line.on { color: inherit; }
+.as-line.on::before { background: var(--s-ok); }

@@ -161,7 +161,8 @@ def test_build_wires_the_backhaul_tree(ipam_file, tmp_path):
     assert c["trailer-101-rajant"].depends_on == "trailer-101-switch"
     assert c["trailer-102-tachyon-1"].depends_on == "trailer-101-tachyon-1"         # next trailer down the tree
     assert "trailer-102-tachyon-2" not in c                                          # spare left out
-    assert c["trailer-101-tachyon-1"].rules["tachyon_rssi_dbm"] == {"low_warn": -71.0, "low_crit": -77.0}
+    # 1.1.0: the install RSSI no longer makes its own alarm - the link quality table does (link_quality.py)
+    assert "tachyon_rssi_dbm" not in c["trailer-101-tachyon-1"].rules and c["trailer-101-tachyon-1"].install_rssi == -65.0
     assert inv.link_partner("trailer-101-tachyon-2") == "cow-slipstream-tachyon-1"
     assert "1 spare" in report[0]
 

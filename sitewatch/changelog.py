@@ -7,6 +7,32 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.1.0", "2026-12-02", [
+        "Tachyon links follow your table: Excellent (blue), Good (green), Marginal (yellow, a Warning) and Near drop "
+        "(red, Critical) from RSSI, SNR and MCS - the worst of the three, held 2 minutes so a dip doesn't flap. The "
+        "60 GHz lines on the map, the trailer pages and each Tachyon's values show the colours. It replaces the "
+        "separate RSSI / SNR / MCS warnings and the alarm 6 dB below the install signal.",
+        "Calmer warnings: a device whose readings can't be read is a Warning only after 5 minutes in a row - one missed "
+        "answer from a moving radio no longer is (a vehicle's Rajant went Warning and back about 200 times a day).",
+        "Parked vehicles hide again: Mobius keeps writing a few rows for parked machines, and those counted as an "
+        "answer. Now a vehicle counts as heard while its VCU talks to Mobius or its radio answers. A vehicle gone quiet "
+        "leaves the map too. The Overview's panels have Show N hidden (and Hide the quiet ones).",
+        "Order: By status (red first, then yellow, grey, green) or As listed - on the Control Room, Infrastructure and "
+        "Vehicles pages and on the Overview. Each browser remembers its choice.",
+        "Mobius servers found by the scan get a card of their own in the Control Room: the ones added into the Mobius "
+        "Server card before move once by themselves (and the extra copies of one added several times go). Admin → "
+        "Found on the network → Added from the scan: Own card or Remove. The same device can't be added twice.",
+        "Add a device by address (Admin → Found on the network): for a server the scan can't find because its "
+        "firewall drops this server - it gets its own card and shows Offline until one of its ports answers. Scan one "
+        "address now says what each check did (open, refused, no answer) and waits 3 seconds a port.",
+        "Coverage on the map: as admin, set a tower's range (and a sector's bearing and beam width) in the Map's side "
+        "panel - no devices.xlsx edit. Layers → Coverage shows it.",
+        "All-Stop status: add the All-Stop broker (Add a device by address, type All-Stop broker (EMQX), ports 1883, "
+        "18083) and put an EMQX API key in secrets.env (ALLSTOP_EMQX_KEY, ALLSTOP_EMQX_SECRET). Its card lists who "
+        "is connected - vehicles, base e-stops, Ignition - and the messages a minute; each vehicle's card says "
+        "All-Stop: connected or not connected; the Overview counts them; a vehicle connecting or dropping off is an "
+        "Events line. The RUN / STOP state is not read yet.",
+    ]),
     ("1.0.0", "2026-11-13", [
         "The dashboard is called SiteWatch now. The site's history, events and settings carry over. Each browser "
         "forgets its saved choices once (the theme, map layers, the Overview's layout): set them again, and admins "

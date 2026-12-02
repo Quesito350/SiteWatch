@@ -12,6 +12,7 @@
 import { get } from "../api.js";
 import { h, s, setClass, setText } from "../dom.js";
 import { fmtValue, metricLevel, statusName, STATUS_LABEL } from "../fmt.js";
+import { ordered, orderToggle } from "../order.js";
 import { isQuiet, quietText, setShowHidden, showHidden } from "../quiet.js";
 import { badge, countsLine, dot, updateBadge, updateDot } from "../status.js";
 import { node, rangeLabel, store, window_ } from "../store.js";
@@ -87,11 +88,13 @@ const NUMBERS = {
   vehicles: [
     { label: "In service", value: answering },
     { label: "Talking to Mobius", value: () => count(firstMetric("mobius_server", "mobius_assets")) },
+    { label: "On All-Stop", value: () => count(firstMetric("allstop", "allstop_vehicles")) },
     { label: "Worst comms latency", value: worstLatency },
   ],
   control: [
     { label: "Mobius assets", value: () => count(firstMetric("mobius_server", "mobius_assets")) },
     { label: "Mobius clients", value: () => count(firstMetric("mobius_server", "mobius_clients")) },
+    { label: "All-Stop vehicles", value: () => count(firstMetric("allstop", "allstop_vehicles")) },
     { label: "InfluxDB data age", value: () => measured("influx_write_age_s", firstMetric("influxdb", "influx_write_age_s")) },
   ],
   infrastructure: [
@@ -197,7 +200,7 @@ export function homeView(root, nav, { full = null } = {}) {
   const resetBtn = h("button", { type: "button", class: "btn home-size", text: "Reset layout",
     title: "Widths, map height and size back to normal (for this page in this browser)",
     onclick: () => { layout[mode()] = structuredClone(DEFAULTS[mode()]); apply(); saveLayout(layout); } });
-  const tools = h("span", { class: "home-tools" }, sizeBtn(-1, "A−", "Smaller text and chips"), sizeLabel,
+  const tools = h("span", { class: "home-tools" }, orderToggle(() => update()), sizeBtn(-1, "A−", "Smaller text and chips"), sizeLabel,
     sizeBtn(1, "A+", "Bigger text and chips"), resetBtn);
   function apply() {
     const L = cur();
@@ -251,7 +254,7 @@ export function homeView(root, nav, { full = null } = {}) {
         updateDot(d, st(g), `${g.name}: ${STATUS_LABEL[name]}`);
         a.title = quiet.has(g.id) ? `${g.name} - ${quietText(g)}` : `${g.name}: ${(node(g.id).r || [])[0] || STATUS_LABEL[name]}`;
       }
-      const order = [...shown].sort((x, y) => st(y) - st(x) || x.name.localeCompare(y.name));
+      const order = ordered(shown, st, (g) => g.name);          // 1.1.0: By status or As listed
       const key = order.map((g) => g.id).join(",");
       if (key !== p.order) {                       // re-order only when it changes (keeps focus and hover)
         p.order = key;
@@ -259,9 +262,15 @@ export function homeView(root, nav, { full = null } = {}) {
       }
       const away = p.groups.filter((g) => hidden.has(g.id));
       const worstAway = away.length ? Math.max(...away.map(st)) : 0;
-      p.more.classList.toggle("hidden", !away.length);
-      setText(p.more, away.length ? `+${away.length} hidden - gone quiet`
-        + (worstAway >= 3 ? ` (${STATUS_LABEL[statusName(worstAway)]} among them)` : "") : "");
+      const faded = !hide && p.groups.some((g) => quiet.has(g.id));
+      p.more.classList.toggle("hidden", !away.length && !faded);
+      // 1.1.0: a button - Show the hidden ones (faded) or Hide them again; the whole Overview and its map follow
+      p.more.replaceChildren(away.length
+        ? h("button", { type: "button", class: "linkish", text: `Show ${away.length} hidden`,
+          title: "Gone quiet - no answer for a while" + (worstAway >= 3 ? ` (${STATUS_LABEL[statusName(worstAway)]} among them)` : ""),
+          onclick: () => { setShowHidden("overview", true); update(); } })
+        : faded ? h("button", { type: "button", class: "linkish", text: "Hide the quiet ones",
+          onclick: () => { setShowHidden("overview", false); update(); } }) : "");
     }
     setText(sub, `${store.inv.site.name} · ${live ? "status now" : `worst status during the ${rangeLabel()}`}`);
     quietBar.classList.toggle("hidden", !quiet.size);

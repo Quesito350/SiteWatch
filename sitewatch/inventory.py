@@ -244,9 +244,6 @@ class Inventory:
                         setattr(c, k, v)
                 elif k not in extra:
                     extra[k] = v
-            if c.type == "tachyon" and c.install_rssi is not None and "tachyon_rssi_dbm" not in c.rules:
-                base = float(c.install_rssi)
-                c.rules["tachyon_rssi_dbm"] = {"low_warn": base - 6, "low_crit": base - 12}
 
     def _check_cycles(self) -> None:
         for start in self.comps:

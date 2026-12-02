@@ -1,7 +1,9 @@
 // Live's "gone quiet" rule (0.8.0): a group none of whose devices has answered for the admin's hide
 // time (Admin → Live view, default 60 min) drops off the Live overview and the map, with a switch
 // to show it again. History, the group's own page, alerts and the morning report still have it.
-// Fresh Mobius data for the group counts as an answer; a group nothing checks is never hidden.
+// Fresh Mobius data counts as an answer only for a group nothing else checks (1.1.0: Mobius keeps writing
+// rows for a parked vehicle - its VCU counts while it communicates, its radio while it answers); a group
+// nothing checks is never hidden.
 
 import { get } from "./api.js";
 import { node, notify, store } from "./store.js";
@@ -16,7 +18,8 @@ export function lastHeard(g) {
     const s = node(c.id).seen;
     if (s && (t == null || s > t)) t = s;
   }
-  const m = store.mobius?.groups?.[g.id];
+  const checked = g.components.some((c) => node(c.id).poll != null);
+  const m = checked ? null : store.mobius?.groups?.[g.id];
   if (m && (t == null || m > t)) t = m;
   return t;
 }

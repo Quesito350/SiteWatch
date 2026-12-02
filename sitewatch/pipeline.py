@@ -17,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .catalog import type_spec
+from . import link_quality
 from .inventory import TABS, Inventory
 from .model import CompResult, Metric, Status
 from .rules import RuleMemory, RuleSet
@@ -99,6 +100,15 @@ class Pipeline:
                 self.dependents.setdefault(c.depends_on, set()).add(inv.comp_group[c.id])
         self.version += 1
 
+    def _allstop_events(self, c, before, now_on: dict, ts: float) -> None:
+        """A vehicle connecting to or dropping off the All-Stop broker is an Events line (not on the first read)."""
+        if not isinstance(before, dict) or self.events is None:
+            return
+        for gid in sorted(set(now_on) - set(before)):
+            self.events.add_system_event(ts, "allstop", f"All-Stop: {now_on[gid].get('name') or gid} connected")
+        for gid in sorted(set(before) - set(now_on)):
+            self.events.add_system_event(ts, "allstop", f"All-Stop: {before[gid].get('name') or gid} dropped off", 3)
+
     # ------------------------------------------------------------------
     def ingest(self, results: list[CompResult], now: float | None = None, fast: bool = False) -> None:
         now = self.clock() if now is None else now
@@ -117,11 +127,15 @@ class Pipeline:
             if r.reachable:
                 st.fail_count = 0
                 st.error = None
+                if c.type == "tachyon":            # 1.1.0: the link's quality from Casey's table
+                    r.metrics = [*r.metrics, *link_quality.derive(r.metrics)]
                 st.metrics = {m.key: m.value for m in r.metrics}
                 for key in WATCH_INFO:                 # an address or firmware change is an event
                     new, old = r.info.get(key), st.info.get(key)
                     if new not in (None, "") and old not in (None, "") and new != old:
                         info_changes.append((r.ts, r.comp_id, key, str(old), str(new)))
+                if c.type == "allstop" and isinstance(r.info.get("allstop_vehicles"), dict):   # 1.1.0: on / off All-Stop
+                    self._allstop_events(c, st.info.get("allstop_vehicles"), r.info["allstop_vehicles"], r.ts)
                 st.info.update(r.info)
                 if any(m.name == "read_ok" and m.value == 1.0 for m in r.metrics):    # 0.9.8: not left from an old read
                     for key in READ_NOTES:

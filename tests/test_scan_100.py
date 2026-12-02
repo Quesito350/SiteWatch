@@ -85,6 +85,7 @@ def test_scan_one_address(tmp_path, monkeypatch):
             time.sleep(0.05)
         last = d.public()["last"]
         assert last["ranges"] == ["10.200.9.18/32"] and last["addresses"] == 1
-        assert "did not answer a ping or ports" in last["error"] and "3389" in last["error"]
+        assert "did not answer from this server" in last["error"] and "3389: no answer" in last["error"]   # 1.1.0: each port
+        assert {"port": 18080, "state": "no answer"} in last["ports"]
         ev = c.get("/api/events", params={"from": time.time() - 60, "system": "true", "kinds": "group"}).json()
         assert any("Network scan of 10.200.9.18" in e["reason"] for e in ev)

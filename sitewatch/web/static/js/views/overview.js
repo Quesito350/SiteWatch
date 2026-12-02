@@ -3,7 +3,9 @@
 
 import { get } from "../api.js";
 import { h, setClass, setText } from "../dom.js";
-import { fmtAgo, fmtPct, fmtValue, metricLevel, statusName, STATUS_LABEL, typeSpec } from "../fmt.js";
+import { fmtAgo, fmtPct, fmtValue, levelLabel, metricLevel, statusName, STATUS_LABEL, typeSpec } from "../fmt.js";
+import { allstopState } from "../allstop.js";
+import { ordered, orderToggle } from "../order.js";
 import { isQuiet, quietText, setShowHidden, showHidden } from "../quiet.js";
 import { badge, dot, updateBadge, updateDot } from "../status.js";
 import { node, rangeLabel, store, window_ } from "../store.js";
@@ -31,7 +33,7 @@ function metricCell(label, compId, metric) {
       const lvl = metricLevel(metric, val);
       setClass(md, "s-", lvl);
       md.classList.toggle("hidden", !lvl);
-      md.title = lvl ? STATUS_LABEL[lvl] : "";
+      md.title = lvl ? levelLabel(lvl) : "";
     },
   };
 }
@@ -70,7 +72,8 @@ function vehicleCard(g, nav) {
     metricCell("VCU CPU temp", vcu, "vcu_cpu_temp_c"),
   ];
   const mp = miniPath(vehicleHops(g.id));
-  c.el.append(h("div", { class: "kv" }, cells.map((x) => x.el)), mp.el, c.hist, c.footEl);
+  const asLine = h("div", { class: "as-line hidden" });        // 1.1.0: connected to All-Stop?
+  c.el.append(h("div", { class: "kv" }, cells.map((x) => x.el)), asLine, mp.el, c.hist, c.footEl);
   const net = radio || !g.components.some((x) => x.type === "host") ? ((g.access || "rajant") === "celona" ? "Celona LTE" : "Rajant mesh") : null;
   const sub = () => {                                  // + what Mobius says it is (0.9.7)
     const id = store.mobiusVehicles?.groups?.[g.id];
@@ -84,6 +87,13 @@ function vehicleCard(g, nav) {
       cells.forEach((x) => x.update());
       mp.update();
       setText(c.sub, sub());
+      const as = allstopState(g.id);
+      asLine.classList.toggle("hidden", !as);
+      if (as) {
+        asLine.classList.toggle("on", as.connected);
+        setText(asLine, as.connected ? `All-Stop: connected${as.since ? ` since ${new Date(as.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+          : "All-Stop: not connected");
+      }
     },
   };
 }
@@ -182,10 +192,11 @@ export function overviewView(root, tabId, nav) {
   const empty = h("p", { class: "empty-filter hidden" });
   let rangeWorst = null;              // History: worst status per group over the range
   let hiddenIds = new Set();          // Live: groups left out because they went quiet
+  const grid = h("div", { class: "grid" }, cards.map((x) => x.card.el));
+  let order = "";                     // 1.1.0: the cards' order now (By status or As listed) - redrawn only on a change
   root.append(
-    h("div", { class: "page-head" }, h("h1", { text: TAB_TITLE[tabId] }), sub),
-    tilesCap, tiles, filterBar, quietBar, issuesBox, empty,
-    h("div", { class: "grid" }, cards.map((x) => x.card.el)));
+    h("div", { class: "page-head" }, h("h1", { text: TAB_TITLE[tabId] }), sub, orderToggle(() => update())),
+    tilesCap, tiles, filterBar, quietBar, issuesBox, empty, grid);
   const clients = tabId === "control" ? clientsPanel(nav) : null;      // every Mobius client PC (0.9.6)
   if (clients) root.append(clients.el);
 
@@ -242,6 +253,12 @@ export function overviewView(root, tabId, nav) {
       card.mob.classList.toggle("hidden", !mt);
       if (mt) setText(card.mob, `Mobius data ${fmtAgo(now - mt)}`);
       card.update();
+    }
+    const sorted = ordered(cards, (x) => (rangeWorst ? rangeWorst[x.g.id] ?? 1 : node(x.g.id).s), (x) => x.g.name);
+    const key = sorted.map((x) => x.g.id).join(",");
+    if (key !== order) {                       // keeps focus and hover when nothing moved
+      order = key;
+      grid.replaceChildren(...sorted.map((x) => x.card.el));
     }
     for (const [k, t] of Object.entries(tileEls)) {
       setText(t.val, String(counts[k]));

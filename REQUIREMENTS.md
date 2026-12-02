@@ -44,6 +44,12 @@
 | R38 | Everything the Mobius InfluxDB has for a vehicle, location or client desk is visible on its page without a mapping, and what Mobius knows that is not in the inventory is listed | 0.8.0 |
 | R39 | The status tiles (Critical, Warning, OK, Offline, Unknown) filter the cards; Live leaves out what has gone quiet (no answer for an hour, admin-set) with a switch to show it, while History, alerts and the report keep it | 0.8.0 |
 | R41 | Anyone viewing can send feedback (a request, a problem or an idea) without signing in; admins track each one (status and a note), every change is logged, and the morning report lists the new and open ones; a pasted secret is never kept | 0.9.5 |
+| R55 | A Tachyon link's quality follows Casey's table (RSSI, SNR, MCS - the worst of the three): Excellent blue, Good green, Marginal yellow (Warning), Near drop red (Critical), on its values, the trailer pages and the map's 60 GHz lines | 1.1.0 |
+| R56 | A reader's missed answer is a Warning only when it lasts 5 minutes | 1.1.0 |
+| R57 | A vehicle gone quiet (no VCU talking to Mobius, no radio answering) is hidden from Live, the Overview and the map after the hide time, with a Show button | 1.1.0 (test PC run pending) |
+| R58 | Cards and chips can be ordered by status or as listed, per browser | 1.1.0 |
+| R59 | Each Mobius server has a card of its own; a device the scan can't find can be added by its address; one address's scan says what each port did; a device is never added twice | 1.1.0 |
+| R60 | An admin sets a tower's planned coverage on the map; the All-Stop broker's card shows which vehicles and base e-stops are connected and its activity, and each vehicle shows whether it is on All-Stop | 1.1.0 (All-Stop on the real broker pending) |
 | R51 | An admin chooses how often the dashboard checks for a new version (hourly, every 6 hours, daily, weekly, never) and whether a new version is installed by itself (pulled, restarted, health-checked, rolled back when unhealthy) or waits for an admin | 1.0.0 (test PC run pending) |
 | R52 | Each viewer can resize the Overview's panels and the map's share and make its text bigger or smaller, kept in their browser for the normal page and full screen apart | 1.0.0 |
 | R53 | A server that blocks ping is found by the scan by its open ports and can be watched by them; one address can be scanned on its own | 1.0.0 (test PC run pending) |

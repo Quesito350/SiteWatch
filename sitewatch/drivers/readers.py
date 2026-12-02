@@ -325,6 +325,9 @@ def reader_for(comp, inv):
         return StarlinkReader(comp)
     if not comp.host:
         return None
+    if comp.type == "allstop":                         # 1.1.0: the All-Stop broker's EMQX API
+        from .allstop import AllStopReader
+        return AllStopReader(comp, inv)
     if comp.type in SNMP_TYPES:
         return SnmpReader(comp)
     if comp.type == "cell_modem":

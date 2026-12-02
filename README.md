@@ -130,11 +130,16 @@ python run.py build-inventory ..\sites\devices.xlsx --site mendon --out ..\sites
 - **Server speed** (0.9.6): **Admin → Server speed** shows how often the server was held up; ping and port times measured meanwhile are left out instead of raising latency alarms.
 - **Feedback** (header, 0.9.5): anyone sends a request, a problem or an idea - no sign-in, the name is optional. Admins see the list on **Admin → Feedback** and set each one's status (New, Planned, In progress, Done, Won't do) and a note; every change is in Events, and the morning report lists the new and open ones.
 - **Report a problem** (header, 0.10.0: anyone): say what's wrong and press Create ticket, then Copy the ticket and open the page - on the Support and Test Tickets page (it opens it as a Network problem), Paste from SiteWatch + Ctrl+V fills the form with the dashboard's error log attached; the person picks their team and submits it there. The full report (version, status, 7 days of events, log lines, the inventory, the page's errors - never secrets) stays on the server: Admin → Report a problem lists them, sets the page's link, and has **Download the log**. A red dot on the button means the page caught an error.
+- **Tachyon link quality** (1.1.0): Excellent (blue), Good (green), Marginal (yellow, a Warning), Near drop (red, Critical) from RSSI, SNR and MCS - on the map's 60 GHz lines, the trailer pages and each Tachyon's values.
+- **All-Stop** (1.1.0): add the All-Stop broker with **Add a device by address** (type *All-Stop broker (EMQX)*, ports 1883, 18083) and put an EMQX API key (EMQX dashboard → System → API Key) in secrets.env as `ALLSTOP_EMQX_KEY` / `ALLSTOP_EMQX_SECRET`. Its card lists the connected vehicles, base e-stops and Ignition and the messages a minute; each vehicle's card says whether it is on All-Stop. Only reads; RUN / STOP is not read.
+- **Order** (1.1.0): By status or As listed, on the tab pages and the Overview.
 - **A resizable Overview** (1.0.0): drag the handles between the panels (their widths) and the bar above the map (its height); **A−** / **A+** size the panels' text and chips; **Reset layout**. Each browser keeps its own, for the normal page and full screen apart.
 - **All the data** (0.11.0): a vehicle's **Mobius data** lists every value Mobius has for it (every table, kept with its age after it parks), with a filter, CSV and a chart for any number; a Rajant's, Tachyon's or switch's page has **All SNMP values** - Read all values, then filter by name, number or section, or download the CSV.
 - **Tower coverage** (0.10.0): Coverage m (and Antenna bearing / Beam width for a sector) on the Groups sheet; the map's Layers → Coverage shows each tower's planned range.
 
 ## Discovery scan: find devices on the network (0.9.0)
+
+1.1.0: a device the scan can't find (its firewall drops the server's ping and ports) can be added with **Add a device by address** - it gets a card of its own and shows Offline until one of its ports answers. **Scan one address** says what each check did. A Mobius server added from the scan gets a card of its own; **Added from the scan** has Own card and Remove.
 
 In live mode the dashboard can look for the site's devices itself (**Admin → Found on the network**: **Scan now**, and every night at 02:00 site time).
 

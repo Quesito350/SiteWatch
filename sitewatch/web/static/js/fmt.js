@@ -7,6 +7,8 @@ let TZ = "UTC";
 let CAT = { metrics: {}, types: {} };
 let THRESH = {};
 let ENUMRULES = {};
+let LINKQ = null;                    // 1.1.0: Tachyon link quality bands (link_quality.py)
+export const QUALITY_LABEL = { "q-excellent": "Excellent", "q-good": "Good", "q-marginal": "Marginal", "q-neardrop": "Near drop" };
 const fmtCache = new Map();
 
 export function setup(meta) {
@@ -14,7 +16,20 @@ export function setup(meta) {
   CAT = meta.catalog;
   THRESH = meta.thresholds || {};
   ENUMRULES = meta.enum_rules || {};
+  LINKQ = meta.link_quality || null;
 }
+
+// 1.1.0: a Tachyon value's band in Casey's table (4 Excellent ... 1 Near drop), or null for other metrics
+export function linkBand(name, v) {
+  if (!LINKQ || v == null) return null;
+  if (name === LINKQ.metric) return Math.round(v);
+  const bands = LINKQ.bands[name];
+  if (!bands) return null;
+  for (const [bound, strict, q] of bands) if (v > bound || (!strict && v === bound)) return q;
+  return 1;
+}
+export const qualityKey = (q) => (q ? `q-${LINKQ?.keys?.[q] ?? "neardrop"}` : null);
+export const levelLabel = (lvl) => STATUS_LABEL[lvl] ?? QUALITY_LABEL[lvl] ?? "";
 
 export const tz = () => TZ;
 export const catalog = () => CAT;
@@ -26,6 +41,8 @@ export const thresholds = (name) => THRESH[name] || null;
 // A metric value's own health, for the small dots next to readings.
 export function metricLevel(name, v) {
   if (v == null) return null;
+  const q = linkBand(name, v);
+  if (q) return qualityKey(q);                    // blue / green / yellow / red, also when it is fine
   const er = ENUMRULES[name];
   if (er) {
     const lvl = er[String(Math.round(v))] ?? er["*"] ?? "ok";

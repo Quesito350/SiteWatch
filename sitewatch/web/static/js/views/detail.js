@@ -9,6 +9,7 @@ import { node, store, window_ } from "../store.js";
 import { pathWidget } from "../widgets/path.js";
 import { battery } from "../widgets/small.js";
 import { chartsSection, compTable, detailHeader, eventsSection, TAB_TITLE, vehicleHops } from "./common.js";
+import { allstopPanel } from "./allstop.js";
 import { clientsPanel } from "./clients.js";
 import { mobiusEverything, mobiusPanel } from "./mobius.js";
 import { snmpAllPanel } from "./snmpall.js";
@@ -86,6 +87,8 @@ export function groupView(root, gid, nav) {
   const isServer = g.components.some((c) => c.type === "mobius_server");
   const clients = isServer ? clientsPanel(nav) : null;
   if (clients) parts.push(clients.el);
+  const allstop = allstopPanel(g, nav);                  // 1.1.0: who is connected to All-Stop
+  if (allstop) parts.push(allstop.el);
   const mobAll = isServer ? mobiusEverything(nav) : null;
   if (mobAll) parts.push(mobAll);
   const chartItems = g.components.filter((c) => c.type !== "victron_cerbo").map((c) => ({ comp: c.id, label: c.name }));
@@ -102,6 +105,7 @@ export function groupView(root, gid, nav) {
     if (path && window_().live) path.live();
     power?.update?.();
     links?.update();
+    allstop?.update();
   }
   async function loadHist() {
     head.history();
@@ -151,11 +155,13 @@ function linksPanel(g, nav) {
     }
     const v = n.m?.tachyon_rssi_dbm;
     if (v == null) return h("span", { class: "muted", text: "–" });
-    const lvl = metricLevel("tachyon_rssi_dbm", v);
-    return h("span", {}, fmtValue("tachyon_rssi_dbm", v), lvl ? h("span", { class: `mdot s-${lvl}`, style: "margin-left:5px" }) : null);
+    const q = n.m?.tachyon_link_quality;          // 1.1.0: the link's quality, coloured from Casey's table
+    const lvl = metricLevel("tachyon_link_quality", q);
+    return h("span", {}, fmtValue("tachyon_rssi_dbm", v),
+      q != null ? h("span", { class: `qchip s-${lvl}`, text: fmtValue("tachyon_link_quality", q), style: "margin-left:6px" }) : null);
   };
   const el = h("section", { class: "section" },
-    h("h2", {}, "60 GHz links", h("span", { class: "hint", text: "Tachyon pairs · warning 6 dB below the install signal, critical 12 dB"
+    h("h2", {}, "60 GHz links", h("span", { class: "hint", text: "Tachyon pairs · link quality from RSSI, SNR and MCS: Excellent (blue), Good (green), Marginal (yellow, a warning), Near drop (red, critical)"
       + (redundant ? " · management also runs over the Rajant mesh, so a link down is a Warning" : "") })),
     h("div", { class: "panel table-scroll" }, h("table", { class: "comps links" },
       h("thead", {}, h("tr", {}, ...["Status", "Link", "Signal here", "Far end", "Signal there", "MCS here", "At install"].map((t) => h("th", { text: t })))),

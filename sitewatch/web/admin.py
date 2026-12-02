@@ -253,6 +253,38 @@ async def put_settings(request: Request, who: Session = Depends(require_admin)):
     return r.settings_state.data
 
 
+class CoverageIn(BaseModel):
+    group: str
+    range_m: float | None = None             # None: the map's range goes (devices.xlsx's, if any, shows again)
+    bearing: float | None = None
+    beam: float | None = None
+
+
+@router.put("/coverage")
+async def put_coverage(request: Request, body: CoverageIn, who: Session = Depends(require_admin)):
+    """1.1.0: one place's planned coverage, set on the map."""
+    from ..site_settings import coverage_spec
+    r = rt(request)
+    if body.group not in r.inv.groups:
+        raise HTTPException(400, "that place is not in the inventory")
+    cov = dict(r.settings_state.get("coverage") or {})
+    name = r.inv.groups[body.group].name
+    if body.range_m is None:
+        cov.pop(body.group, None)
+        text = f"Coverage of {name} cleared on the map"
+    else:
+        try:
+            cov[body.group] = coverage_spec({"range_m": body.range_m, "bearing": body.bearing, "beam": body.beam})
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        c = cov[body.group]
+        text = (f"Coverage of {name} set on the map: {c['range_m']} m"
+                + (f", sector {c['bearing']}° ± {c['beam'] / 2:g}°" if "bearing" in c else ", all round"))
+    r.settings_state.update(coverage=cov)
+    _event(request, text, 0, who.name)
+    return {"coverage": cov.get(body.group)}
+
+
 # -- the discovery scan (found.py) ---------------------------------------------------------------
 def _discovery(request: Request):
     d = rt(request).discovery
@@ -305,6 +337,51 @@ async def discovery_add(request: Request, body: AddIn, who: Session = Depends(re
     r = rt(request)
     _event(request, f"Added from the network scan: {r.inv.node_name(cid)} ({r.inv.comps[cid].host})", 0, who.name)
     return {"id": cid, "group": r.inv.comp_group[cid], "tab": r.inv.group_tab[r.inv.comp_group[cid]]}
+
+
+class AddressIn(BaseModel):
+    address: str
+    name: str
+    type: str
+    ports: list[int] = []
+
+
+@router.post("/discovery/add-address")
+async def discovery_add_address(request: Request, body: AddressIn, who: Session = Depends(require_admin)):
+    """1.1.0: a device the scan cannot find (it drops this server's ping and ports) - by its address."""
+    d = _discovery(request)
+    try:
+        cid = d.add_address(body.address, name=body.name, ctype=body.type, ports=body.ports, who=who.name)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    r = rt(request)
+    _event(request, f"Added by its address: {r.inv.node_name(cid)} ({r.inv.comps[cid].host})", 0, who.name)
+    return {"id": cid, "group": r.inv.comp_group[cid], "tab": r.inv.group_tab[r.inv.comp_group[cid]]}
+
+
+@router.post("/discovery/added/{cid}/own")
+async def discovery_own_card(request: Request, cid: str, who: Session = Depends(require_admin)):
+    """1.1.0: an added device gets a card of its own (a Mobius server in the Control Room)."""
+    d = _discovery(request)
+    try:
+        gid = d.own_card(cid)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    r = rt(request)
+    _event(request, f"{r.inv.node_name(cid)} has a card of its own now", 0, who.name)
+    return {"group": gid, "tab": r.inv.group_tab[gid]}
+
+
+@router.delete("/discovery/added/{cid}")
+async def discovery_remove_added(request: Request, cid: str, who: Session = Depends(require_admin)):
+    """1.1.0: a device added from the scan off the dashboard again (its history stays in the history store)."""
+    d = _discovery(request)
+    try:
+        what = d.remove_added(cid)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    _event(request, f"Removed from the dashboard: {what} (it was added from the network scan)", 0, who.name)
+    return {"ok": True}
 
 
 class IgnoreIn(BaseModel):
