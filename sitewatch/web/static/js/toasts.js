@@ -14,6 +14,7 @@ import { fmtWhen, statusName } from "./fmt.js";
 import { isQuiet } from "./quiet.js";
 import { badge } from "./status.js";
 import { store, subscribe } from "./store.js";
+import { inView } from "./view.js";
 import { attentionRows } from "./views/common.js";
 
 const SHOW_MS = 30000;           // each toast
@@ -27,7 +28,7 @@ export function siteGroups() {
 }
 
 export function problemRows() {
-  const groups = siteGroups();
+  const groups = siteGroups().filter((g) => inView(g.id));      // 1.2.0: what this browser's view leaves out (view.js)
   const quiet = new Set(groups.filter((g) => isQuiet(g, { always: true })).map((g) => g.id));
   return attentionRows(groups, quiet);
 }

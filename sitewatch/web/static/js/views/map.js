@@ -22,6 +22,7 @@ import { get, post } from "../api.js";
 import { h, s, setClass, setText } from "../dom.js";
 import { fmtAgo, fmtValue, fmtWhen, metricLevel, STATUS_LABEL, statusName } from "../fmt.js";
 import { isQuiet, setShowHidden, showHidden } from "../quiet.js";
+import { inView } from "../view.js";
 import { admin } from "../updates.js";
 import { dot } from "../status.js";
 import { node, store } from "../store.js";
@@ -114,7 +115,8 @@ export function mapView(root, nav, { embedded = false } = {}) {
   let closeLayers = null;
   const isOn = (layer) => (defaultOff(layer) ? shownLayers.has(layer) : !hiddenLayers.has(layer));
   const hideParked = () => hiddenLayers.has("parked");
-  const away = (g) => (isQuiet(g, { always: true }) && !showHidden(where)) || !isOn(placeLayer(g));
+  const mine = (g) => !embedded || inView(g.id);   // 1.2.0: the Overview's map follows Choose what to show (view.js)
+  const away = (g) => (isQuiet(g, { always: true }) && !showHidden(where)) || !isOn(placeLayer(g)) || !mine(g);
 
   function setLayer(layer, on) {
     const set = defaultOff(layer) ? shownLayers : hiddenLayers;
@@ -377,7 +379,7 @@ export function mapView(root, nav, { embedded = false } = {}) {
       const pos = shown(key, vehiclePos(g));
       const off = !!pos && parked(g);
       // 1.1.0: a vehicle gone quiet (no answer for the hide time) leaves the map too, unless Show them
-      const gone = isQuiet(g, { always: true }) && !showHidden(where);
+      const gone = (isQuiet(g, { always: true }) && !showHidden(where)) || !mine(g);
       const hidden = !pos || gone || (off ? hide : !isOn("running"));
       pin.btn.classList.toggle("hidden", hidden);
       pin.btn.classList.toggle("parked", off);

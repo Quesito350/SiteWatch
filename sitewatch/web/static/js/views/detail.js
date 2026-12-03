@@ -5,7 +5,8 @@ import { h, setText } from "../dom.js";
 import { fmtValue, fmtWhen, metricLevel, typeSpec } from "../fmt.js";
 import { badge } from "../status.js";
 import { isQuiet, quietText } from "../quiet.js";
-import { node, store, window_ } from "../store.js";
+import { indexInventory, node, store, window_ } from "../store.js";
+import { admin } from "../updates.js";
 import { pathWidget } from "../widgets/path.js";
 import { battery } from "../widgets/small.js";
 import { chartsSection, compTable, detailHeader, eventsSection, TAB_TITLE, vehicleHops } from "./common.js";
@@ -54,6 +55,29 @@ function simTools(targetId, label, hasLink = false) {
   return h("div", { class: "panel sim-tools" }, h("b", { text: "Simulator:" }), "test a fault on", h("b", { text: label }), kind, mins, btn, msg);
 }
 
+// 1.2.0: an admin leaves a device or a whole card out of SiteWatch - devices.xlsx's too, which has no Remove of
+// its own (Admin → Found on the network → Removed from SiteWatch: Put back). Live mode only.
+function removeTool(id, { label, question, after }) {
+  const msg = h("span", { class: "muted small" });
+  const btn = h("button", { class: "btn", type: "button", text: label });
+  btn.addEventListener("click", async () => {
+    if (!confirm(question)) return;
+    btn.disabled = true;
+    try {
+      await post(`/api/admin/remove/${encodeURIComponent(id)}`);
+      indexInventory(await get("/api/inventory"));
+      after();
+    } catch (e) {
+      setText(msg, e.message);
+      btn.disabled = false;
+    }
+  });
+  const el = h("section", { class: "section remove-tool hidden" }, h("h2", { text: "Admin" }),
+    h("p", { class: "muted small", text: "It stops being checked and leaves every page and the reports; its history stays. "
+      + "devices.xlsx is not changed - Admin → Found on the network → Removed from SiteWatch puts it back." }), btn, " ", msg);
+  return { el, update() { el.classList.toggle("hidden", !(admin.signedIn && store.meta.mode === "live")); } };
+}
+
 function mount(root, parts) {
   for (const p of parts) if (p) root.append(p.el || p);
 }
@@ -97,11 +121,17 @@ export function groupView(root, gid, nav) {
   const ev = eventsSection(gid, nav);
   parts.push(ev.el);
   parts.push(simTools(gid, g.name));
+  const n = g.components.length;
+  const rm = removeTool(gid, { label: "Remove this card",
+    question: `Remove the card ${g.name} (${n} device${n === 1 ? "" : "s"}) from SiteWatch? It can be put back from Admin.`,
+    after: () => nav(`#/${g.tab}`) });
+  parts.push(rm.el);
   mount(root, parts);
 
   function update() {
     head.update();
     table.update();
+    rm.update();
     if (path && window_().live) path.live();
     power?.update?.();
     links?.update();
@@ -242,10 +272,14 @@ export function componentView(root, cid, nav) {
   const charts = chartsSection([{ comp: cid, label: "" }], { primary: false, title: "Charts" });
   const ev = eventsSection(cid, nav);
   const snmpAll = snmpAllPanel(c);                  // 0.11.0: every SNMP value, on demand
+  const rm = removeTool(cid, { label: "Remove from SiteWatch",
+    question: `Remove ${g.name} · ${c.name} from SiteWatch? It can be put back from Admin.`,
+    after: () => nav(store.groups[g.id] ? `#/${g.tab}/${g.id}` : `#/${g.tab}`) });
   mount(root, [head, h("section", { class: "section" }, h("h2", { text: "Current readings" }), now), snmpAll?.el, charts.el, ev.el,
-    simTools(cid, c.name, Boolean(c.link))]);
+    simTools(cid, c.name, Boolean(c.link)), rm.el]);
   function update() {
     head.update();
+    rm.update();
     const n = node(cid);
     const rows = Object.entries(n.m || {}).map(([k, v]) => h("tr", {}, h("td", { text: (store.meta.catalog.metrics[k.split("{")[0]]?.label) || k }),
       h("td", { class: "num" }, h("b", { text: fmtValue(k, v) }), metricLevel(k, v) ? h("span", { class: `mdot s-${metricLevel(k, v)}`, style: "margin-left:6px" }) : null)));

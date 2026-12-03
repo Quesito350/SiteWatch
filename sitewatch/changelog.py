@@ -7,6 +7,22 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.2.0", "2026-12-03", [
+        "Choose what to show on the Overview: pick the vehicles, servers and locations this browser's Overview shows. "
+        "The panels, their numbers, the Overview's map, the pop-ups and the Errors list follow it, and each panel says "
+        "how many are not in your view (Edit). The Vehicles, Control Room and Infrastructure pages, alerts and reports "
+        "still have everything; anything new shows until you uncheck it.",
+        "A device SiteWatch can't check at all (no Mobius values mapped for it, no login yet, ping not allowed) no longer "
+        "makes its card Unknown - its row stays grey and says why. The Mobius Server card was Unknown only because of "
+        "its NTRIP client row.",
+        "Remove from SiteWatch (admin): any device or card - devices.xlsx's too - from its page. It stops being checked "
+        "and leaves every page; its history stays. Admin → Found on the network → Removed from SiteWatch puts it back. "
+        "devices.xlsx itself is not changed.",
+        "Each Mobius server shows its own numbers: the site's Mobius server reads the site's InfluxDB as before, another "
+        "Mobius server reads its own InfluxDB (port 8086) or says \"Assets and clients not read\" (not a warning) - "
+        "before, every Mobius server card showed the site's assets and clients. The Overview's Mobius numbers come from "
+        "the site's server, and each server card shows its address.",
+    ]),
     ("1.1.0", "2026-12-02", [
         "Tachyon links follow your table: Excellent (blue), Good (green), Marginal (yellow, a Warning) and Near drop "
         "(red, Critical) from RSSI, SNR and MCS - the worst of the three, held 2 minutes so a dip doesn't flap. The "

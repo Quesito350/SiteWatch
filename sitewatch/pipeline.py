@@ -189,6 +189,7 @@ class Pipeline:
             worst, reasons, hidden = Status.OK, [], []
             counts: dict[str, int] = {}
             some_required = any(not c.optional for c in g.components)
+            some_checked = any(c.id not in self.unchecked for c in g.components)
             for c in g.components:
                 st = self.state[c.id]
                 status, why, sup = self._effective(c, st, now, sev_critical, down)
@@ -205,6 +206,8 @@ class Pipeline:
                 counts[status.name.lower()] = counts.get(status.name.lower(), 0) + 1
                 if c.optional and status == Status.OFFLINE and some_required:
                     continue                     # e.g. a vehicle's Mobius IP not answering: the VCU says if it runs
+                if c.id in self.unchecked and status == Status.UNKNOWN and some_checked:
+                    continue                     # 1.2.0: nothing can check it (not mapped, no login, no ping) - its row says why
                 if status > worst:
                     worst, reasons = status, []
                 if status == worst and status > Status.OK and not sup:

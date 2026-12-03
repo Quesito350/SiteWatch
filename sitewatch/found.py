@@ -188,6 +188,36 @@ def apply_overlay(inv, overlay: dict) -> tuple[dict, list[str]]:
     return keep, notes
 
 
+REMOVED_FILE = "removed.json"         # 1.2.0: devices and cards an admin removed from SiteWatch
+
+
+def apply_removed(raw: dict, entries: list[dict]) -> dict:
+    """1.2.0: the devices and cards an admin removed (removed.json) left out - a copy; devices.xlsx and the
+    inventory file are never changed. A card left with no devices goes too; a device that depended on a removed
+    one gets its default upstream device again."""
+    ids = {e.get("id") for e in entries if e.get("id")}
+    if not ids:
+        return raw
+    raw = copy.deepcopy(raw)
+    for key in TAB_KEYS.values():
+        kept = []
+        for g in raw.get(key) or []:
+            if g.get("id") in ids:
+                continue
+            ck = "components" if "components" in g else "devices" if "devices" in g else None
+            if ck:
+                before = g[ck] or []
+                g[ck] = [c for c in before if c.get("id") not in ids]
+                if before and not g[ck]:
+                    continue
+                for c in g[ck]:
+                    if c.get("depends_on") in ids:
+                        c.pop("depends_on")
+            kept.append(g)
+        raw[key] = kept
+    return raw
+
+
 def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=None):
     """(inventory, the addresses the files gave each device, changes) - live mode's inventory. Added devices
     the inventory has itself now and followed addresses it overrides are dropped from their files; `changes`
@@ -208,6 +238,7 @@ def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=N
         more, lines = mobius.entries(raw)
         raw, _kept, _gone = merge_added(raw, more)
         changes = changes + lines
+    raw = apply_removed(raw, _state(data_dir, REMOVED_FILE, {"entries": []}).get("entries") or [])   # 1.2.0, last
     inv = parse_inventory(raw, str(path))
     base = {cid: c.host for cid, c in inv.comps.items()}
     ov = _state(data_dir, "addresses.json")
@@ -244,6 +275,7 @@ class Discovery:
                                                   "learned": {}, "moves": [], "others": []})
         self.overlay = _state(d, "addresses.json")
         self.added = _state(d, "added.json", {"entries": []})
+        self.removed = _state(d, REMOVED_FILE, {"entries": []})
         self.ports = ports
         self.allow_loopback = False             # tests and the lab only: fake devices on 127.0.0.x
         self.task: asyncio.Task | None = None
@@ -543,6 +575,45 @@ class Discovery:
         c = e.get("component") or {}
         return f"{c.get('name') or cid} ({c.get('host')})"
 
+    # -- 1.2.0: remove any device or card (devices.xlsx's too), put it back --------------------------
+    def remove_node(self, node_id: str, who: str) -> str:
+        """Leave a device or a whole card out of SiteWatch (removed.json). A device added from the scan is deleted
+        instead (remove_added). Returns what was removed, for the Events line."""
+        inv = self.rt.inv
+        if node_id in inv.comps:
+            if any((e.get("component") or {}).get("id") == node_id for e in self.added.get("entries") or []):
+                return self.remove_added(node_id) + " (it was added from the network scan)"
+            c, gid = inv.comps[node_id], inv.comp_group[node_id]
+            entry = {"id": node_id, "kind": "device", "name": inv.node_name(node_id), "address": c.host or "",
+                     "label": TYPES[c.type].label if c.type in TYPES else c.type}
+        elif node_id in inv.groups:
+            gid = node_id
+            g = inv.groups[gid]
+            hosts = sorted({c.host.split(":")[0] for c in g.components if c.host})
+            entry = {"id": node_id, "kind": "card", "name": g.name, "address": ", ".join(hosts[:3]),
+                     "label": f"card with {len(g.components)} device{'s' if len(g.components) != 1 else ''}"}
+        else:
+            raise ValueError("no such device or card")
+        entries = [e for e in self.removed.get("entries") or [] if e.get("id") != node_id]
+        entries.append({**entry, "tab": inv.group_tab.get(gid, ""), "by": who, "ts": time.time()})
+        self.removed.update(entries=entries)
+        self._reload()
+        return f"{entry['name']}" + (f" ({entry['address']})" if entry["address"] else "")
+
+    def put_back(self, node_id: str) -> tuple[str, bool]:
+        """(its name, whether the inventory has it again - a row deleted from devices.xlsx since stays gone)."""
+        entries = list(self.removed.get("entries") or [])
+        e = next((x for x in entries if x.get("id") == node_id), None)
+        if e is None:
+            raise ValueError("that was not removed")
+        self.removed.update(entries=[x for x in entries if x.get("id") != node_id])
+        self._reload()
+        back = node_id in self.rt.inv.comps or node_id in self.rt.inv.groups
+        return e.get("name") or node_id, back
+
+    def removed_list(self) -> list[dict]:
+        return sorted((dict(e) for e in self.removed.get("entries") or []), key=lambda e: -(e.get("ts") or 0))
+
     def added_list(self) -> list[dict]:
         inv = self.rt.inv
         out = []
@@ -576,7 +647,8 @@ class Discovery:
                 "moves": list(reversed(st.get("moves") or []))[:20], "others": st.get("others") or [],
                 "groups": [{"id": g.id, "name": g.name, "kind": g.kind, "tab": inv.group_tab[g.id]}
                            for g in inv.groups.values()],
-                "kinds": KINDS, "types": {k: t.label for k, t in TYPES.items()}, "added": self.added_list()}
+                "kinds": KINDS, "types": {k: t.label for k, t in TYPES.items()}, "added": self.added_list(),
+                "removed": self.removed_list()}
 
     def export_csv(self) -> str:
         """The new devices as rows for `import-devices` (then build-inventory), so devices.xlsx catches up."""

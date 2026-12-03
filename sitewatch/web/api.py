@@ -14,6 +14,7 @@ from ..auth import COOKIE
 from .admin import client_ip, same_origin, secret_list
 from ..catalog import catalog_json
 from ..changelog import as_json as changelog_json
+from ..drivers.readers import site_mobius_server
 from ..maptiles import choice as maptile_choice, tiles_for
 from ..model import STATUS_NAMES, Info
 from ..report import as_html, as_text, report_from_runtime
@@ -112,6 +113,7 @@ async def meta(request: Request):
             "hide_quiet": {"min": r.settings_state.get("hide_quiet_min", 60),
                            "tabs": r.settings_state.get("hide_quiet_tabs", [])},
             "mobius_explore": r.mobius is not None,
+            "mobius_main": site_mobius_server(r.inv),      # 1.2.0: the site's own Mobius server (its numbers are the site's)
             "ncr": bool(r.settings_state.get("ncr_url"))}      # 0.10.0: Report a problem makes a ticket for that page
 
 

@@ -828,3 +828,20 @@ body.wall .split-h { margin: 0 0 4px; }
   background: var(--s-offline); vertical-align: middle; }
 .as-line.on { color: inherit; }
 .as-line.on::before { background: var(--s-ok); }
+
+/* ---------- 1.2.0: Choose what to show on the Overview (js/view.js) ---------- */
+.modal:has(.view-chooser) { width: min(920px, calc(100vw - 32px)); }
+.view-top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0 12px; }
+.view-filter { flex: 1; min-width: 180px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); color: inherit; font: inherit; }
+.view-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.view-col-head { display: flex; align-items: baseline; gap: 8px; }
+.view-col-head h3 { margin: 0; }
+.view-btns { display: flex; gap: 12px; margin: 4px 0 6px; }
+.view-list { display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow: auto; padding-right: 4px; }
+.view-row { display: flex; align-items: center; gap: 7px; padding: 3px 4px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.view-row:hover { background: var(--hair); }
+.view-row span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 1.2.0: Remove from SiteWatch (admin, js/views/detail.js) ---------- */
+.remove-tool p { margin: 0 0 8px; }

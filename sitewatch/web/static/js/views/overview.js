@@ -162,14 +162,23 @@ function controlCard(g, nav) {
       metricCell("Memory", pc, "host_mem_used_pct"), metricCell("Disk free", pc, "host_disk_free_pct")];
   }
   c.el.append(h("div", { class: "kv" }, cells.map((x) => x.el)), c.hist, c.footEl);
-  setText(c.sub, KIND_LABEL[g.kind] || "");
+  // 1.2.0: the station's address on the card (the Mobius server's, else the first device's) - the cards tell apart
+  const addrOf = () => {
+    const has = (x) => node(x.id).i?.address || x.host;
+    const x = g.components.find((y) => y.type === "mobius_server" && has(y)) || g.components.find(has);
+    return x ? String(node(x.id).i?.address || x.host).split(":")[0] : "";
+  };
+  const sub = () => [KIND_LABEL[g.kind], addrOf()].filter(Boolean).join(" · ");
+  setText(c.sub, sub());
   return {
     ...c,
     update() {
       cells.forEach((x) => x.update());
+      setText(c.sub, sub());
       const pc = compOf(g, "mobius_client");
       const user = pc ? node(pc).i?.user : null;
-      setText(c.foot, g.kind === "client" ? (user ? `user ${user}` : "") : (node(compOf(g, "mobius_server")).i?.version || ""));
+      const svc = node(compOf(g, "mobius_server")).i || {};        // 1.2.0: "Assets and clients not read from ..."
+      setText(c.foot, g.kind === "client" ? (user ? `user ${user}` : "") : (svc.reader || svc.version || ""));
     },
   };
 }

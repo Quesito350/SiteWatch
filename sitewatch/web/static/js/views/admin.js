@@ -534,6 +534,12 @@ function discoveryPanel(nav, isAlive) {
         onclick: () => addedAction(a, "own") }), " ",
       h("button", { class: "linkish", type: "button", text: "Remove", onclick: () => addedAction(a, "remove") }))),
     (d.added || []).length <= 12);
+    // 1.2.0: devices and cards removed from SiteWatch (devices.xlsx's too) - Put back undoes it
+    list("Removed from SiteWatch", d.removed || [], ["What", "Name", "Address", "Removed", ""], (x) => h("tr", {},
+      h("td", {}, h("b", { text: x.kind === "card" ? "Card" : x.label || "Device" })),
+      h("td", { text: x.name }), h("td", { class: "num", text: x.address || "–" }),
+      h("td", { class: "muted", text: `${fmtWhen(x.ts)}${x.by ? ` by ${x.by}` : ""}` }),
+      h("td", {}, h("button", { class: "btn", type: "button", text: "Put back", onclick: () => putBack(x) }))));
     list("Ignored", items.filter((x) => x.ignored), ["What", "Name", "Address", ""], (x) => h("tr", {}, what(x),
       h("td", { text: x.name || "–" }), h("td", { class: "num", text: x.address }),
       h("td", {}, h("button", { class: "linkish", type: "button", text: "Show again", onclick: () => ignore(x.key, false) }))), false);
@@ -553,6 +559,14 @@ function discoveryPanel(nav, isAlive) {
       else await post(`/api/admin/discovery/added/${encodeURIComponent(a.comp)}`, undefined, "DELETE");
       indexInventory(await get("/api/inventory"));
       load({ text: what === "own" ? `${a.name} has a card of its own now.` : `${a.name} is off the dashboard.`, href: null });
+    } catch (e) { load({ text: e.message, href: null }); }
+  }
+
+  async function putBack(x) {
+    try {
+      const r = await post(`/api/admin/put-back/${encodeURIComponent(x.id)}`);
+      indexInventory(await get("/api/inventory"));
+      load({ text: r.back ? `${x.name} is back on SiteWatch.` : `${x.name}: devices.xlsx no longer has it.`, href: null });
     } catch (e) { load({ text: e.message, href: null }); }
   }
 

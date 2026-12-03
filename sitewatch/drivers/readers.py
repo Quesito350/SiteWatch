@@ -19,6 +19,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import time
+from urllib.parse import urlsplit
 
 from ..config import secret
 from ..mobius_clients import MobiusClients
@@ -37,7 +38,39 @@ REFUSED = ("no access", "authorization error", "no such name")     # snmp.ERROR_
 
 
 class ReadError(Exception):
-    pass
+    quiet = False          # 1.2.0: True = nothing to read there - a note on the device, never read_ok 0
+
+
+class NothingToRead(ReadError):
+    """1.2.0: e.g. another Mobius server whose own InfluxDB doesn't answer - its status comes from its ports."""
+    quiet = True
+
+
+def _host(c) -> str:
+    return (c.host or "").split(":")[0].strip()
+
+
+def _site_comp(inv, ctype: str) -> str | None:
+    """The site's own component of this type: the one at the Mobius InfluxDB's address, else the inventory's first
+    (devices.xlsx's own come before the ones added from the scan or by address)."""
+    url = inv.data.mobius.influx_url
+    want = (urlsplit(url).hostname or "") if url else ""
+    cs = [c for c in inv.comps.values() if c.type == ctype]
+    return next((c.id for c in cs if want and _host(c) == want), cs[0].id if cs else None)
+
+
+def reads_site_db(comp, inv) -> bool:
+    """1.2.0: does this component read the site's Mobius InfluxDB (the inventory's mobius influx_url)? Yes for the
+    site's own Mobius server / InfluxDB (_site_comp) and one with no address; another one reads its own, on port
+    8086 - before, every one read the site's, so each Mobius server card showed the site's assets and clients."""
+    if not inv.data.mobius.influx_url or not _host(comp):
+        return True
+    return comp.id == _site_comp(inv, comp.type)
+
+
+def site_mobius_server(inv) -> str | None:
+    """The site's own Mobius server component (its assets and clients are the site's), or None."""
+    return _site_comp(inv, "mobius_server")
 
 
 class SnmpReader:
@@ -159,15 +192,22 @@ class _MobiusDb:
         self.map = mobius_map(inv)
         self.tables = map_tables(self.map)
         self.tag = self.cfg.asset_tag or "asset"
+        self.site = reads_site_db(comp, inv)          # 1.2.0: the site's InfluxDB, or its own on port 8086
 
     def missing(self) -> list[str]:
         ex = self.cfg.model_extra or {}
         return [ex[k] for k in ("user_ref", "password_ref") if isinstance(ex.get(k), str) and not secret(ex[k])]
 
+    def own_url(self) -> str:
+        return f"http://{self.comp.host.split(':')[0]}:8086"
+
     def client(self) -> InfluxClient:
         ex = self.cfg.model_extra or {}
-        url = self.cfg.influx_url or f"http://{self.comp.host.split(':')[0]}:8086"
-        return InfluxClient(url, self.cfg.database, secret(ex.get("user_ref") or ""), secret(ex.get("password_ref") or ""))
+        if self.site and self.cfg.influx_url:
+            url, db = self.cfg.influx_url, self.cfg.database
+        else:                                          # its own InfluxDB: find its database (find_database)
+            url, db = self.own_url(), (self.cfg.database if self.site else None)
+        return InfluxClient(url, db, secret(ex.get("user_ref") or ""), secret(ex.get("password_ref") or ""))
 
     async def pick(self, c: InfluxClient) -> None:
         """The database: the configured one, else the one holding the map's tables (find_database)."""
@@ -247,9 +287,13 @@ class MobiusServerReader(_MobiusDb):
                 spec = ours.get("mobius_clients")
                 if spec:
                     out.append(Metric("mobius_clients", float(await self._clients(c, spec))))
-                if ours.get("client_address"):
+                if self.site and ours.get("client_address"):
                     await self._connections(c, ours["client_address"], ours.get("client_state"))
         except InfluxError as e:
+            if not self.site:          # 1.2.0: another Mobius server - its card's status comes from its ports
+                self.failed(c, e)
+                why = "no InfluxDB answers there" if "cannot reach" in str(e) else str(e)[:120]
+                raise NothingToRead(f"Assets and clients not read from {self.own_url().split('//')[1]} - {why}") from None
             raise self.failed(c, e) from None
         return out, {}
 

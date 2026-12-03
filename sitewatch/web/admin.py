@@ -384,6 +384,30 @@ async def discovery_remove_added(request: Request, cid: str, who: Session = Depe
     return {"ok": True}
 
 
+@router.post("/remove/{node_id}")
+async def remove_node(request: Request, node_id: str, who: Session = Depends(require_admin)):
+    """1.2.0: leave any device or card out of SiteWatch - devices.xlsx's too (removed.json; Put back undoes it)."""
+    d = _discovery(request)
+    kind = "card" if node_id in rt(request).inv.groups else "device"
+    try:
+        what = d.remove_node(node_id, who.name)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    _event(request, f"Removed from SiteWatch: {what}", 0, who.name)
+    return {"ok": True, "kind": kind}
+
+
+@router.post("/put-back/{node_id}")
+async def put_back_node(request: Request, node_id: str, who: Session = Depends(require_admin)):
+    d = _discovery(request)
+    try:
+        name, back = d.put_back(node_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    _event(request, f"Put back on SiteWatch: {name}" + ("" if back else " - devices.xlsx no longer has it"), 0, who.name)
+    return {"ok": True, "back": back}
+
+
 class IgnoreIn(BaseModel):
     key: str
     ignore: bool = True

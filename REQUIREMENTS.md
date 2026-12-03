@@ -50,6 +50,9 @@
 | R58 | Cards and chips can be ordered by status or as listed, per browser | 1.1.0 |
 | R59 | Each Mobius server has a card of its own; a device the scan can't find can be added by its address; one address's scan says what each port did; a device is never added twice | 1.1.0 |
 | R60 | An admin sets a tower's planned coverage on the map; the All-Stop broker's card shows which vehicles and base e-stops are connected and its activity, and each vehicle shows whether it is on All-Stop | 1.1.0 (All-Stop on the real broker pending) |
+| R61 | Each browser chooses which vehicles, stations and locations its Overview shows - the panels, their numbers, its map, the pop-ups and the Errors list - without hiding them from the tab pages, alerts or reports | 1.2.0 |
+| R62 | A device that can't be checked doesn't change its card's status while the card's other devices are checked; an admin removes any device or card from SiteWatch and puts it back, without editing devices.xlsx | 1.2.0 |
+| R63 | Each Mobius server shows its own assets and clients (or says they aren't read); the site's Mobius numbers come from the site's server; each server card shows its address | 1.2.0 (test PC run pending) |
 | R51 | An admin chooses how often the dashboard checks for a new version (hourly, every 6 hours, daily, weekly, never) and whether a new version is installed by itself (pulled, restarted, health-checked, rolled back when unhealthy) or waits for an admin | 1.0.0 (test PC run pending) |
 | R52 | Each viewer can resize the Overview's panels and the map's share and make its text bigger or smaller, kept in their browser for the normal page and full screen apart | 1.0.0 |
 | R53 | A server that blocks ping is found by the scan by its open ports and can be watched by them; one address can be scanned on its own | 1.0.0 (test PC run pending) |

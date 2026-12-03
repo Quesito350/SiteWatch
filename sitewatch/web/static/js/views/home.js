@@ -16,6 +16,7 @@ import { ordered, orderToggle } from "../order.js";
 import { isQuiet, quietText, setShowHidden, showHidden } from "../quiet.js";
 import { badge, countsLine, dot, updateBadge, updateDot } from "../status.js";
 import { node, rangeLabel, store, window_ } from "../store.js";
+import { chooseView, inView } from "../view.js";
 import { splitter } from "../widgets/splitter.js";
 import { TAB_TITLE } from "./common.js";
 import { mapView } from "./map.js";
@@ -41,6 +42,9 @@ const ANSWERING = (s) => s !== 1 && s !== 2;          // not Unknown, not Offlin
 const compsOf = (type) => Object.values(store.comps).filter((c) => c.type === type);
 const metric = (cid, m) => (cid ? node(cid).m?.[m] ?? null : null);
 const firstMetric = (type, m) => compsOf(type).map((c) => metric(c.id, m)).find((v) => v != null) ?? null;
+// 1.2.0: the site's own Mobius server - another server's assets and clients are its own, not the site's
+const siteMobius = (m) => (store.meta.mobius_main && store.comps[store.meta.mobius_main]
+  ? metric(store.meta.mobius_main, m) : firstMetric("mobius_server", m));
 const count = (v) => (v == null ? { text: "–" } : { text: String(Math.round(v)) });
 
 function measured(m, v, sub = "") {
@@ -59,20 +63,23 @@ function worstLatency(groups) {
   return best ? measured(best.m, best.v, best.g.name) : { text: "–" };
 }
 
-function lowestBattery() {
+function lowestBattery(groups) {
   let low = null;
-  for (const c of compsOf("victron_cerbo")) {
+  const ids = new Set(groups.map((g) => g.id));             // 1.2.0: the places in this browser's view
+  for (const c of compsOf("victron_cerbo").filter((x) => ids.has(x.group))) {
     const v = metric(c.id, "power_soc_pct");
     if (v != null && (!low || v < low.v)) low = { v, c };
   }
   return low ? measured("power_soc_pct", low.v, store.groups[low.c.group]?.name || "") : { text: "–" };
 }
 
-function linksDown() {
+function linksDown(groups) {
   const seen = new Set();
+  const ids = new Set(groups.map((g) => g.id));             // 1.2.0: a link with an end in this browser's view
   let pairs = 0, down = 0;
   for (const c of Object.values(store.comps)) {
     if (!c.partner || !store.comps[c.partner]) continue;
+    if (!ids.has(c.group) && !ids.has(store.comps[c.partner].group)) continue;
     const key = [c.id, c.partner].sort().join("|");
     if (seen.has(key)) continue;
     seen.add(key);
@@ -87,13 +94,13 @@ const answering = (groups) => ({ text: `${groups.filter((g) => ANSWERING(node(g.
 const NUMBERS = {
   vehicles: [
     { label: "In service", value: answering },
-    { label: "Talking to Mobius", value: () => count(firstMetric("mobius_server", "mobius_assets")) },
+    { label: "Talking to Mobius", value: () => count(siteMobius("mobius_assets")) },
     { label: "On All-Stop", value: () => count(firstMetric("allstop", "allstop_vehicles")) },
     { label: "Worst comms latency", value: worstLatency },
   ],
   control: [
-    { label: "Mobius assets", value: () => count(firstMetric("mobius_server", "mobius_assets")) },
-    { label: "Mobius clients", value: () => count(firstMetric("mobius_server", "mobius_clients")) },
+    { label: "Mobius assets", value: () => count(siteMobius("mobius_assets")) },
+    { label: "Mobius clients", value: () => count(siteMobius("mobius_clients")) },
     { label: "All-Stop vehicles", value: () => count(firstMetric("allstop", "allstop_vehicles")) },
     { label: "InfluxDB data age", value: () => measured("influx_write_age_s", firstMetric("influxdb", "influx_write_age_s")) },
   ],
@@ -135,14 +142,15 @@ function panel(tabId, nav) {
   const liveNote = h("p", { class: "muted small hidden", text: "Numbers are live - History shows the worst status of the range." });
   const chipsBox = h("div", { class: "home-chips" });
   const more = h("p", { class: "muted small home-more hidden" });
+  const viewNote = h("p", { class: "muted small home-more hidden" });        // 1.2.0: "N not in your view · Edit"
   const chips = {};
   for (const g of groups) {
     const d = dot(1);
     const a = h("a", { class: "chip", href: `#/${tabId}/${g.id}`, onclick: go(`#/${tabId}/${g.id}`) }, d, h("span", { text: g.name }));
     chips[g.id] = { a, d };
   }
-  const el = h("section", { class: "panel home-panel" }, head, counts, nums, liveNote, chipsBox, more);
-  return { tabId, groups, el, b, counts, cells, nums, liveNote, chipsBox, more, chips, order: "" };
+  const el = h("section", { class: "panel home-panel" }, head, counts, nums, liveNote, chipsBox, more, viewNote);
+  return { tabId, groups, el, b, counts, cells, nums, liveNote, chipsBox, more, viewNote, chips, order: "" };
 }
 
 export function homeView(root, nav, { full = null } = {}) {
@@ -200,7 +208,11 @@ export function homeView(root, nav, { full = null } = {}) {
   const resetBtn = h("button", { type: "button", class: "btn home-size", text: "Reset layout",
     title: "Widths, map height and size back to normal (for this page in this browser)",
     onclick: () => { layout[mode()] = structuredClone(DEFAULTS[mode()]); apply(); saveLayout(layout); } });
-  const tools = h("span", { class: "home-tools" }, orderToggle(() => update()), sizeBtn(-1, "A−", "Smaller text and chips"), sizeLabel,
+  // 1.2.0: Choose what to show - this browser's view (view.js)
+  const choose = () => chooseView(panels.map((p) => ({ tabId: p.tabId, groups: p.groups })), () => update());
+  const chooseBtn = h("button", { type: "button", class: "btn home-size", text: "Choose what to show",
+    title: "Pick the vehicles, servers and locations this browser's Overview shows", onclick: choose });
+  const tools = h("span", { class: "home-tools" }, chooseBtn, orderToggle(() => update()), sizeBtn(-1, "A−", "Smaller text and chips"), sizeLabel,
     sizeBtn(1, "A+", "Bigger text and chips"), resetBtn);
   function apply() {
     const L = cur();
@@ -234,18 +246,29 @@ export function homeView(root, nav, { full = null } = {}) {
   function update() {
     const live = !rangeWorst;
     const hide = !showHidden("overview");
-    const quiet = new Set(all.filter((g) => isQuiet(g)).map((g) => g.id));
+    const quiet = new Set(all.filter((g) => inView(g.id) && isQuiet(g)).map((g) => g.id));
     const hidden = hide ? quiet : new Set();
     for (const p of panels) {
       const st = (g) => (rangeWorst ? rangeWorst[g.id] ?? 1 : node(g.id).s);
-      const shown = p.groups.filter((g) => !hidden.has(g.id));
+      const mine = p.groups.filter((g) => inView(g.id));          // 1.2.0: Choose what to show
+      const out = p.groups.length - mine.length;
+      const shown = mine.filter((g) => !hidden.has(g.id));
       const c = {};
       for (const g of shown) c[statusName(st(g))] = (c[statusName(st(g))] || 0) + 1;
-      updateBadge(p.b, live ? node(p.tabId).s : shown.length ? Math.max(...shown.map(st)) : 1);
+      // the tab's status - or, with some left out of the view, the worst of what's shown (parked ones don't colour it)
+      const onDuty = shown.map(st).filter((s) => s !== 2);
+      updateBadge(p.b, live && !out ? node(p.tabId).s : !shown.length ? 1 : !live ? Math.max(...shown.map(st))
+        : onDuty.length ? Math.max(...onDuty) : 2);
       p.counts.replaceChildren(...(shown.length ? countsLine(c) : [h("span", { class: "muted", text: `No ${NOUN[p.tabId][1]}` })]));
       p.nums.classList.toggle("hidden", !live);
       p.liveNote.classList.toggle("hidden", live);
-      if (live) p.cells.forEach((x) => x.update(p.groups));
+      if (live) p.cells.forEach((x) => x.update(mine));
+      p.viewNote.classList.toggle("hidden", !out);
+      if (out !== p.out) {                         // rebuilt only when it changes (keeps the button under the mouse)
+        p.out = out;
+        p.viewNote.replaceChildren(`${out} not in your view · `,
+          h("button", { type: "button", class: "linkish", text: "Edit", title: "Choose what to show", onclick: choose }));
+      }
       for (const g of p.groups) {
         const { a, d } = p.chips[g.id];
         const name = statusName(st(g));
@@ -262,7 +285,7 @@ export function homeView(root, nav, { full = null } = {}) {
       }
       const away = p.groups.filter((g) => hidden.has(g.id));
       const worstAway = away.length ? Math.max(...away.map(st)) : 0;
-      const faded = !hide && p.groups.some((g) => quiet.has(g.id));
+      const faded = !hide && mine.some((g) => quiet.has(g.id));
       p.more.classList.toggle("hidden", !away.length && !faded);
       // 1.1.0: a button - Show the hidden ones (faded) or Hide them again; the whole Overview and its map follow
       p.more.replaceChildren(away.length

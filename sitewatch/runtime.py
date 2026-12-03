@@ -142,8 +142,8 @@ class Runtime:
             self.can_ping = can_ping
             pollers, self.pipeline.unchecked, notes = live_pollers(self.inv, can_ping)
             self.fleet = next((p for p in pollers if isinstance(p, MobiusPoller)), None)
-            self.mobius_clients = next((p.reader.clients for p in pollers
-                                        if isinstance(getattr(p, "reader", None), MobiusServerReader)), None)
+            self.mobius_clients = next((p.reader.clients for p in pollers      # 1.2.0: the site's own server's
+                                        if isinstance(getattr(p, "reader", None), MobiusServerReader) and p.reader.site), None)
             if self.fleet is not None:                # last positions survive a restart (positions.py)
                 self.fleet.positions = VehiclePositions(Path(s.data_dir) / "state" / "positions.json")
             self.pipeline.sweep()            # show "Not checked yet" at once, not after the first sweep
