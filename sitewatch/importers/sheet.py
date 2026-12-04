@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..catalog import TYPES
-from ..drivers.mobius_map import TEXT_VALUES
+from ..drivers.mobius_map import TEXT_VALUES, VCU_SETTINGS
 
 SITE_COLS = ["Site", "Name", "Time zone", "Lat", "Lon", "Mobius InfluxDB URL", "Mobius database", "Mobius vehicle tag",
              "Netmaker URL", "Subnets", "Infrastructure subnet", "Notes"]
@@ -23,14 +23,14 @@ GROUP_COLS = ["Site", "Group", "Kind", "Mobius asset", "Netmaker host", "Access"
               "Lat", "Lon", "Coverage m", "Antenna bearing", "Beam width", "Notes"]
 DEVICE_COLS = ["Site", "Group", "Type", "Name", "Model", "Serial", "MAC", "Address", "IP", "API address", "Link",
                "Role", "Install RSSI", "Switch port", "Firmware", "Monitor", "Modbus unit", "Notes"]
-MAP_COLS = ["Site", "Type", "Value", "Mobius table", "Field", "Text values", "Notes"]
-MOBIUS_TYPES = ["vcu", "gnss", "vai", "mobius_ntrip", "mobius_server", "influxdb", "mobius_client", "vehicle"]
+MAP_COLS = ["Site", "Type", "Value", "Mobius table", "Field", "Text values", "Setting", "Notes"]
+MOBIUS_TYPES = ["vcu", "gnss", "vai", "mobius_ntrip", "mobius_server", "influxdb", "mobius_client", "vehicle", "vcu_setting"]
 MOBIUS_VALUES = sorted({s.metric for t in MOBIUS_TYPES if t in TYPES for ch in TYPES[t].charts for s in ch.series
                         if s.metric not in ("tcp_ms", "ping_rtt_ms", "ping_loss_pct", "mobius_up")} | {"lat", "lon"}
-                       | {v for vs in TEXT_VALUES.values() for v in vs})
+                       | {v for vs in TEXT_VALUES.values() for v in vs} | set(VCU_SETTINGS))
 KINDS = ["vehicle", "trailer", "cow", "tower", "building", "repeater", "core", "server", "client"]
 LISTS = {"Kind": KINDS, "Type": sorted(TYPES), "Address": ["static", "dhcp"], "Role": ["master", "slave"],
-         "Monitor": ["yes", "no"], "Has VAI": ["yes", "no"], "Access": ["rajant", "celona"]}
+         "Monitor": ["yes", "no"], "Has VAI": ["yes", "no"], "Access": ["rajant", "celona", "starlink", "cell"]}
 MAP_LISTS = {"Type": MOBIUS_TYPES}            # the Value names are too many for an Excel list (255 characters)
 README = [
     "SiteWatch - site devices",
@@ -67,6 +67,10 @@ README = [
     "  vehicle: vehicle_ip, vehicle_mac, vehicle_make, vehicle_model, vehicle_type, vehicle_comms = what each Mobius",
     "  vehicle is (text, per vehicle tag). Mobius vehicles not in this sheet then get their own cards by themselves,",
     "  their IP pinged; a vehicle here whose device address is that IP is the same vehicle.",
+    "  vcu_setting (1.3.0): subsystem_id, dks, allstop_on, allstop_ip, estop_ip = each VCU's settings, from a table",
+    "  with one row per setting: Mobius table + Field (the value), and Setting = <the tag with the setting's name> =",
+    "  <name>[, <name>] - a name is the end of the tag's value, e.g. <node>/<setting>. SiteWatch flags a subsystem ID",
+    "  or DKS two vehicles' VCUs share, and draws the E-Stop / All-Stop bubble. Never map a login setting.",
     "",
     "WireGuard (Netmaker): put the gateway's API address in Sites > Netmaker URL (e.g. https://api.example.com) and,",
     "  on each vehicle / location that has a tunnel, its host name as Netmaker shows it in Groups > Netmaker host.",

@@ -12,6 +12,14 @@ IP from Mobius) or its client id or user name holds the vehicle's name or Mobius
 and Ignition are told by their client id; the rest are other clients. The RUN / STOP state is not read (that
 needs an MQTT login). The API not answering is Critical on the broker's card (rules: allstop_api_ok); a
 vehicle that isn't connected is no alarm - it may be parked.
+
+1.3.0 - its licenses, read even before the EMQX key is in secrets.env:
+    GET http://<host>:8088/data/status/trial     Ignition's trial state, no login (the deploy kit's own monitoring
+                                                  call - the gateway password never goes to a dashboard):
+                                                  NoneInDemo = licensed (a traditional key has no end date), else
+                                                  the trial's time left, or expired (no RUN until it is reset)
+    GET /api/v5/license                          EMQX's license (with the key): its end date; none = open-source EMQX
+Emergency Activation's 7-day end date can't be seen without a gateway login - the page says so.
 """
 
 from __future__ import annotations
@@ -28,6 +36,8 @@ from ..model import Metric
 
 DEFAULT_KEY_REF, DEFAULT_SECRET_REF = "ALLSTOP_EMQX_KEY", "ALLSTOP_EMQX_SECRET"
 API_PORT = 18083
+GATEWAY_PORT = 8088                     # Ignition (1.3.0: its license)
+LICENSED = "NoneInDemo"
 PAGE, MAX_PAGES = 500, 10
 MAX_LISTED = 200
 ESTOP = re.compile(r"rio|groov|e-?stop|base", re.IGNORECASE)
@@ -62,9 +72,15 @@ class AllStopReader:
         self.secret_ref = ex.get("api_secret_ref") or DEFAULT_SECRET_REF
         port = int(ex.get("api_port") or API_PORT)
         self.base = f"{ex.get('api_scheme') or 'http'}://{comp.host}:{port}"
+        gport = int(ex.get("gateway_port") or GATEWAY_PORT)
+        self.gateway = f"{ex.get('gateway_scheme') or 'http'}://{comp.host}:{gport}"
         self.prev_msgs: tuple[float, float] | None = None
 
     def missing(self) -> list[str]:
+        """Nothing blocks the read: the Ignition license needs no login (1.3.0). The key is for the clients list."""
+        return []
+
+    def key_missing(self) -> list[str]:
         return [r for r in (self.key_ref, self.secret_ref) if not secret(r)]
 
     # -- which vehicle is a client ---------------------------------------------------------------
@@ -74,7 +90,7 @@ class AllStopReader:
             if self.inv.group_tab.get(gid) != "vehicles":
                 continue
             for c in g.components:
-                if c.host:
+                if c.host and c.type != "estop":     # 1.3.0: its base E-stop's address is the base's, not the vehicle's
                     by_ip.setdefault(str(c.host), gid)
             for n in (g.name, g.mobius_asset, gid):
                 if len(_norm(n)) >= 3:
@@ -136,15 +152,68 @@ class AllStopReader:
             total = float(sum(int(x.get("recv_msg") or 0) + int(x.get("send_msg") or 0) for x in clients))
         return clients, total
 
+    # -- the licenses (1.3.0) ---------------------------------------------------------------------
+    async def ignition_license(self) -> tuple[list[Metric], dict]:
+        """Ignition's trial state, no login: (the metric, its text) - or only a note when the gateway doesn't answer."""
+        try:
+            async with httpclient.client(timeout=8.0) as c:
+                r = await c.get(self.gateway + "/data/status/trial")
+            if r.status_code >= 400:
+                raise AllStopError(f"it answered {r.status_code}")
+            st = r.json()
+            if not isinstance(st, dict) or "trialState" not in st:
+                raise AllStopError("the answer has no trial state - is it the Ignition gateway?")
+        except (httpx.HTTPError, AllStopError, ValueError) as e:
+            return [], {"license_ignition": f"Not read from {self.gateway} - {str(e) or type(e).__name__}"[:200]}
+        try:
+            left = float(st.get("remainingSeconds") or 0)
+        except (TypeError, ValueError):
+            left = 0.0
+        if st.get("trialState") == LICENSED:
+            return [Metric("allstop_ignition_license", 2.0)], {
+                "license_ignition": "Licensed - no trial running (a traditional key has no end date)"}
+        if st.get("expired") or left <= 0:
+            note = "All-Stop isn't sending RUN until the trial is reset or a license is activated"
+            return [Metric("allstop_ignition_license", 0.0, note=note)], {"license_ignition": f"Trial expired - {note}"}
+        note = f"{_span(left)} left (the trial-keeper resets it; not licensed)"
+        return [Metric("allstop_ignition_license", 1.0, note=note)], {"license_ignition": f"Trial - {note}"}
+
+    async def emqx_license(self, c: httpx.AsyncClient) -> tuple[list[Metric], dict]:
+        """EMQX's license, with the API key: days to its end date. None (404) = open-source EMQX, no license."""
+        try:
+            r = await c.get(self.base + "/api/v5/license")
+            if r.status_code == 404:
+                return [], {"license_emqx": "None - open-source EMQX has no license"}
+            if r.status_code >= 400:
+                raise AllStopError(f"it answered {r.status_code}")
+            body = r.json()
+        except (httpx.HTTPError, AllStopError, ValueError) as e:
+            return [], {"license_emqx": f"Not read - {str(e) or type(e).__name__}"[:200]}
+        end = _epoch(body.get("expiry_at")) if isinstance(body, dict) and body.get("expiry_at") else None
+        if end is None:
+            return [], {"license_emqx": "No end date in EMQX's answer"}
+        days = (end - time.time()) / 86400.0
+        kind = str(body.get("type") or "").strip()[:30]
+        when = dt.datetime.fromtimestamp(end).strftime("%Y-%m-%d")
+        text = (f"Ended {when}" if days < 0 else f"Until {when} ({days:.0f} days)") + (f" - {kind}" if kind else "")
+        return [Metric("allstop_emqx_license_days", round(max(days, -9999.0), 1))], {"license_emqx": text}
+
     async def read(self, now: float) -> tuple[list[Metric], dict]:
-        from .readers import ReadError
-        if self.missing():
-            raise ReadError(f"not set up - add {' and '.join(self.missing())} (an EMQX API key) to secrets.env")
+        lic, lic_info = await self.ignition_license()
+        if self.key_missing():
+            return lic, {**lic_info, "allstop_error": "", "allstop_clients": [], "allstop_vehicles": {},
+                         "license_emqx": "Not read - needs the EMQX API key",
+                         "allstop_note": f"Clients not read - add {' and '.join(self.key_missing())} (an EMQX API "
+                                         "key: EMQX dashboard → System → API Key) to secrets.env, then restart"}
         try:
             raw, total = await self.fetch()
+            auth = (secret(self.key_ref) or "", secret(self.secret_ref) or "")
+            async with httpclient.client(timeout=10.0, auth=auth) as c:
+                elic, elic_info = await self.emqx_license(c)
         except (httpx.HTTPError, AllStopError, ValueError) as e:
             text = str(e) or type(e).__name__
-            return [Metric("allstop_api_ok", 0.0)], {"allstop_error": text[:200]}
+            return [Metric("allstop_api_ok", 0.0), *lic], {**lic_info, "allstop_error": text[:200], "allstop_note": ""}
+        lic, lic_info = lic + elic, {**lic_info, **elic_info}
         clients = self.classify(raw)
         wall = time.time()
         rate = None
@@ -162,4 +231,12 @@ class AllStopReader:
             metrics.append(Metric("allstop_msgs_per_min", round(rate, 1)))
         order = {"vehicle": 0, "estop": 1, "ignition": 2, "other": 3}
         listed = sorted(clients, key=lambda c: (order[c["kind"]], c["vehicle_name"] or "", c["client"]))[:MAX_LISTED]
-        return metrics, {"allstop_vehicles": vehicles, "allstop_clients": listed, "allstop_error": ""}
+        return metrics + lic, {"allstop_vehicles": vehicles, "allstop_clients": listed, "allstop_error": "",
+                               "allstop_note": "", **lic_info}
+
+
+def _span(seconds: float) -> str:
+    s = max(0, int(seconds))
+    if s >= 86400:
+        return f"{s // 86400} d {s % 86400 // 3600} h"
+    return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else f"{s // 60} min" if s >= 60 else f"{s} s"

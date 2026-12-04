@@ -281,6 +281,21 @@ class FakeInflux:
                 if not lim or len(ser["values"]) < int(lim.group(1)):
                     ser["values"].append([t, *[vals.get(f) for f in fields]])
             return list(series.values())
+        if q.startswith("SELECT") and meas and "GROUP BY *" in q:      # 1.3.0 VCU settings: tag filter, newest per series
+            fields = re.findall(r'"([^"]+)"', q.split(" FROM ")[0])
+            where = q.split(" WHERE ", 1)[1] if " WHERE " in q else ""
+            conds = re.findall(r"\"([^\"]+)\" = '([^']*)'", where)   # one tag, OR'd: names with no quote
+            series: dict = {}
+            for t, tags, vals in pts:
+                if conds and not any(str(tags.get(k)) == v for k, v in conds):
+                    continue
+                if not any(vals.get(f) is not None for f in fields):
+                    continue
+                key = tuple(sorted(tags.items()))
+                ser = series.setdefault(key, {"name": m.group(1), "tags": dict(key), "columns": ["time", *fields], "values": []})
+                if not lim or len(ser["values"]) < int(lim.group(1)):
+                    ser["values"].append([t, *[vals.get(f) for f in fields]])
+            return list(series.values())
         if q.startswith("SELECT") and meas:
             fields = re.findall(r'"([^"]+)"', q.split(" FROM ")[0])
             group = re.search(r'GROUP BY "([^"]+)"', q)

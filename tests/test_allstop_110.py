@@ -9,7 +9,7 @@ import pytest
 
 from sitewatch import httpclient
 from sitewatch.drivers import allstop as A
-from sitewatch.drivers.readers import ReadError, reader_for
+from sitewatch.drivers.readers import reader_for
 from sitewatch.events import EventStore
 from sitewatch.inventory import parse_inventory
 from sitewatch.model import CompResult, Metric, Status
@@ -77,8 +77,11 @@ def test_who_is_connected(monkeypatch):
     assert kinds == [("vehicle", "grader-3"), ("vehicle", "tractor-7"), ("estop", None), ("ignition", None)]
     import datetime as dt
     assert info["allstop_vehicles"]["grader-3"]["since"] == dt.datetime(2026, 12, 2, 13, 42, tzinfo=dt.timezone.utc).timestamp()
-    assert [p for p, _q, _a in seen] == ["/api/v5/clients", "/api/v5/clients", "/api/v5/metrics"]
-    assert all(a.startswith("Basic ") for _p, _q, a in seen)                     # the API key, as EMQX wants it
+    assert [p for p, _q, _a in seen] == ["/data/status/trial", "/api/v5/clients", "/api/v5/clients", "/api/v5/metrics",
+                                         "/api/v5/license"]                          # 1.3.0: the licenses too
+    assert all(a.startswith("Basic ") for p, _q, a in seen if p.startswith("/api/"))  # the API key, as EMQX wants it
+    assert seen[0][2] == ""                                                         # Ignition: no login at all
+    assert info["license_emqx"].startswith("None - open-source") and info["license_ignition"].startswith("Not read")
     r.prev_msgs = (r.prev_msgs[0] - 60, r.prev_msgs[1])                          # a minute later
     metrics, _info = asyncio.run(r.read(60))
     assert {x.name: x.value for x in metrics}["allstop_msgs_per_min"] == pytest.approx(600, rel=0.05)
@@ -96,9 +99,10 @@ def test_a_refused_key_and_no_answer_are_said(monkeypatch):
     _fake(monkeypatch, down)
     metrics, info = asyncio.run(r.read(0))
     assert metrics[0].value == 0 and "refused" in info["allstop_error"] and SECRET not in info["allstop_error"]
-    monkeypatch.delenv(A.DEFAULT_SECRET_REF)
-    with pytest.raises(ReadError, match="ALLSTOP_EMQX_SECRET"):
-        asyncio.run(r.read(0))
+    monkeypatch.delenv(A.DEFAULT_SECRET_REF)        # 1.3.0: no key - the license is still read, the clients are a note
+    metrics, info = asyncio.run(r.read(0))
+    assert metrics == [] and "ALLSTOP_EMQX_SECRET" in info["allstop_note"] and info["allstop_clients"] == []
+    assert r.missing() == [] and r.key_missing() == ["ALLSTOP_EMQX_SECRET"]
 
 
 def test_the_card_goes_critical_and_vehicles_on_and_off_are_events():

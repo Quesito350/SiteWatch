@@ -86,6 +86,9 @@ def build(rt, who: str, note: str, browser: dict, secrets: list[dict], logs: str
         "Vehicles from Mobius (counts only, never names or addresses): "
         + (", ".join(f"{k} {v}" for k, v in rt.mobius_vehicles.counts().items())
            if getattr(rt, "mobius_vehicles", None) else "not read"),
+        "VCU settings from Mobius (counts only, never names, ids or addresses): "
+        + (", ".join(f"{k} {v}" for k, v in rt.fleet.settings.counts().items())
+           if getattr(rt, "fleet", None) else "not read"),
         "Mobius clients (counts only, never names): "
         + (", ".join(f"{k} {v}" for k, v in rt.mobius_clients.counts(now).items())
            if getattr(rt, "mobius_clients", None) else "not read"),

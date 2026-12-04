@@ -4,5 +4,5 @@ Mobius Server <-> Mobius Clients <-> vehicles, plus the infrastructure in betwee
 (Rajant, Celona, Starlink, Tachyon, Ubiquiti) and the trailers' solar + battery.
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 TOOL_NAME = "SiteWatch"

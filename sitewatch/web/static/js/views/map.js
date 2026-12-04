@@ -443,9 +443,16 @@ export function mapView(root, nav, { embedded = false } = {}) {
   const goTo = (g) => h("a", { href: `#/${g.tab}/${g.id}`, text: g.name,
     onclick: (e) => { e.preventDefault(); nav(`#/${g.tab}/${g.id}`); } });
 
-  // 1.1.0: an admin sets a place's planned coverage right here (site settings; it wins over devices.xlsx)
+  // 1.1.0: an admin sets a place's planned coverage right here (site settings; it wins over devices.xlsx).
+  // 1.3.0: built once and kept when the side panel refreshes (every 5 s it used to be built again, which
+  // emptied the Range box and put the Place list back to its first place - so Save sent an empty range,
+  // which clears); Enter saves; an empty range is a message, only Clear clears.
+  let covEd = null;
   function coverageEditor() {
-    if (!admin.signedIn) return null;
+    if (!admin.signedIn) return (covEd = null);
+    return covEd || (covEd = makeCoverageEditor());
+  }
+  function makeCoverageEditor() {
     const choices = places.filter((g) => g.kind !== "core");
     if (!choices.length) return null;
     const pick = h("select", { class: "btn", "aria-label": "Place" }, ...choices.map((g) => h("option", { value: g.id, text: g.name })));
@@ -463,6 +470,12 @@ export function mapView(root, nav, { embedded = false } = {}) {
     pick.addEventListener("change", fill);
     const send = async (clear) => {
       const g = store.groups[pick.value];
+      if (!g) return;
+      if (!clear && rng.value.trim() === "") {
+        setText(msg, "Type a range (10-20,000 m) - Clear removes a place's coverage.");
+        rng.focus();
+        return;
+      }
       try {
         const num = (x) => (x.value === "" ? null : Number(x.value));
         const r = await post("/api/admin/coverage", { group: g.id, range_m: clear ? null : num(rng), bearing: clear ? null : num(brg),
@@ -474,9 +487,14 @@ export function mapView(root, nav, { embedded = false } = {}) {
         buildCover();
         map.render();
         fillSide();
+        fill();
+        setText(msg, c ? `Saved - ${g.name}: ${c.range_m.toLocaleString()} m ${c.bearing != null
+          ? `sector ${c.bearing}° ± ${c.beam / 2}°` : "all round"}` : `Cleared - ${g.name} has no coverage now`);
       } catch (e) { setText(msg, e.message); }
     };
     fill();
+    const enter = (e) => { if (e.key === "Enter") { e.preventDefault(); send(false); } };
+    for (const x of [rng, brg, beam]) x.addEventListener("keydown", enter);
     return h("div", { class: "map-coverage-edit" }, h("h2", { text: "Coverage (admin)" }),
       h("p", { class: "muted small", text: "A place's planned range. For a sector antenna, its bearing (0 = north) and beam width; "
         + "leave both empty for all round." }),
@@ -674,6 +692,7 @@ export function mapView(root, nav, { embedded = false } = {}) {
   let lastSide = 0;
   function sideSoon() {
     const now = Date.now();
+    if (covEd && covEd.contains(document.activeElement)) return;      // 1.3.0: never while someone types a range
     if (now - lastSide > 5000) { lastSide = now; fillSide(); }
   }
   return {

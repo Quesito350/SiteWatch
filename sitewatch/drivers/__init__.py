@@ -72,8 +72,8 @@ def live_pollers(inv, can_ping: bool, only: set[str] | None = None) -> tuple[lis
             pollers.append(p)
             if reader:
                 what = f"{TYPES[c.type].label} {reader.label}"
-                missing = reader.missing()
-                if missing:
+                missing = reader.missing() or (reader.key_missing() if hasattr(reader, "key_missing") else [])
+                if missing:                    # 1.3.0: All-Stop reads its license without the key - still said
                     not_set_up.setdefault(what, set()).update(missing)
                 else:
                     reading[what] += 1

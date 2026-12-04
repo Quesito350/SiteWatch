@@ -9,7 +9,7 @@ import { indexInventory, node, store, window_ } from "../store.js";
 import { admin } from "../updates.js";
 import { pathWidget } from "../widgets/path.js";
 import { battery } from "../widgets/small.js";
-import { chartsSection, compTable, detailHeader, eventsSection, TAB_TITLE, vehicleHops } from "./common.js";
+import { chartsSection, compTable, detailHeader, eventsSection, NETWORKS, TAB_TITLE, vehicleHops, vehicleNetwork } from "./common.js";
 import { allstopPanel } from "./allstop.js";
 import { clientsPanel } from "./clients.js";
 import { mobiusEverything, mobiusPanel } from "./mobius.js";
@@ -20,9 +20,9 @@ function groupFacts(g) {
     const f = [];
     if (g.tab === "vehicles") {
       const id = store.mobiusVehicles?.groups?.[g.id];               // what Mobius says it is (0.9.7)
-      const radio = g.components.some((c) => ["rajant", "cell_modem"].includes(c.type));
+      const net = vehicleNetwork(store.groups[g.id] || g);           // 1.3.0: set on this page, or devices.xlsx's
       f.push(["Type", id && [id.type, id.make].filter(Boolean).join(" · ")], ["Model", g.model || id?.model],
-        ["Network", radio || !id ? ((g.access || "rajant") === "celona" ? "Celona private LTE" : "Rajant mesh") : null],
+        ["Network", net ? NETWORKS[net] : "Not set (Admin: Network, below the path)"],
         ["Mobius asset", g.mobius_asset], ["IP (Mobius)", id?.ip], ["MAC (Mobius)", id?.mac], ["Comms", id?.comms],
         ["Added", id?.auto ? "from Mobius, by itself (not in devices.xlsx)" : null]);
       if (g.expected_online) f.push(["Expected online", g.expected_online]);
@@ -78,6 +78,30 @@ function removeTool(id, { label, question, after }) {
   return { el, update() { el.classList.toggle("hidden", !(admin.signedIn && store.meta.mode === "live")); } };
 }
 
+// 1.3.0: an admin says which network a vehicle is on (Mobius can't: it says "Jaus" for every vehicle) - it wins
+// over devices.xlsx's Access column, and the path, the card and the reports follow it. Live mode only.
+function networkTool(g, nav) {
+  const pick = h("select", { class: "btn", "aria-label": "Network" },
+    h("option", { value: "", text: "As devices.xlsx says (or not set)" }),
+    ...Object.entries(NETWORKS).map(([k, text]) => h("option", { value: k, text })));
+  pick.value = NETWORKS[String(g.access || "").toLowerCase()] ? String(g.access).toLowerCase() : "";
+  const msg = h("span", { class: "muted small", role: "status" });
+  pick.addEventListener("change", async () => {
+    pick.disabled = true;
+    try {
+      await post("/api/admin/vehicle-network", { group: g.id, network: pick.value || null }, "PUT");
+      indexInventory(await get("/api/inventory"));
+      nav(location.hash);                        // the path drawn again with its new network
+    } catch (e) {
+      setText(msg, e.message);
+      pick.disabled = false;
+    }
+  });
+  const el = h("div", { class: "network-tool hidden" }, h("label", { class: "field inline" },
+    h("span", { text: "Network (admin)" }), pick), " ", msg);
+  return { el, update() { el.classList.toggle("hidden", !(admin.signedIn && store.meta.mode === "live")); } };
+}
+
 function mount(root, parts) {
   for (const p of parts) if (p) root.append(p.el || p);
 }
@@ -94,10 +118,12 @@ export function groupView(root, gid, nav) {
   const parts = [head];
   let path = null;
   let pathHops = null;
+  let netTool = null;
   if (g.tab === "vehicles") {
     pathHops = vehicleHops(gid);
     path = pathWidget(pathHops, nav);
-    parts.push(h("section", { class: "section" }, h("h2", { text: "Path from the Mobius Server" }), path.el));
+    netTool = networkTool(g, nav);
+    parts.push(h("section", { class: "section" }, h("h2", { text: "Path from the Mobius Server" }), path.el, netTool.el));
   }
   const gx = g.components.find((c) => c.type === "victron_cerbo");
   let power = null;
@@ -132,6 +158,7 @@ export function groupView(root, gid, nav) {
     head.update();
     table.update();
     rm.update();
+    netTool?.update();
     if (path && window_().live) path.live();
     power?.update?.();
     links?.update();

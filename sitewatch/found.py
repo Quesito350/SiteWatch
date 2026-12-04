@@ -17,11 +17,12 @@ import ipaddress
 import copy
 import csv
 import io
+import json
 import logging
 import time
 from pathlib import Path
 
-from .catalog import TYPES
+from .catalog import TYPES, norm_network
 from .daily import DailyJob, local_date
 from .discovery import (ROLE_LABEL, SCAN_LIMIT_S, Scanner, ScanError, _ip, is_private, match, norm_mac, ranges,
                         site_logins)
@@ -101,7 +102,8 @@ def merge_added(raw: dict, entries: list[dict]) -> tuple[dict, list[dict], list[
     return raw, kept, removed
 
 
-GROUP_FIELDS = ("mobius_asset", "model")       # what an entry may give a group (vehicles from Mobius, 0.9.7)
+GROUP_FIELDS = ("mobius_asset", "model",       # what an entry may give a group (vehicles from Mobius, 0.9.7)
+                "allstop", "estop_base")        # 1.3.0: from the VCU's settings in Mobius
 
 
 def _fill_group(raw: dict, e: dict) -> None:
@@ -218,6 +220,28 @@ def apply_removed(raw: dict, entries: list[dict]) -> dict:
     return raw
 
 
+def apply_networks(raw: dict, nets: dict) -> dict:
+    """1.3.0: the network an admin set on a vehicle's page (settings.json `vehicle_network`: {group id: rajant |
+    celona | starlink | cell}) - it wins over devices.xlsx's Access column. A copy."""
+    nets = {k: v for k, v in (nets or {}).items() if norm_network(v)}
+    if not nets:
+        return raw
+    raw = copy.deepcopy(raw)
+    for g in raw.get("vehicles") or []:
+        if g.get("id") in nets:
+            g["access"] = norm_network(nets[g["id"]])
+    return raw
+
+
+def _settings(data_dir) -> dict:
+    """settings.json, read only (the runtime's own StateFile writes it)."""
+    try:
+        data = json.loads((Path(data_dir) / "state" / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=None):
     """(inventory, the addresses the files gave each device, changes) - live mode's inventory. Added devices
     the inventory has itself now and followed addresses it overrides are dropped from their files; `changes`
@@ -238,6 +262,7 @@ def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=N
         more, lines = mobius.entries(raw)
         raw, _kept, _gone = merge_added(raw, more)
         changes = changes + lines
+    raw = apply_networks(raw, _settings(data_dir).get("vehicle_network") or {})                       # 1.3.0
     raw = apply_removed(raw, _state(data_dir, REMOVED_FILE, {"entries": []}).get("entries") or [])   # 1.2.0, last
     inv = parse_inventory(raw, str(path))
     base = {cid: c.host for cid, c in inv.comps.items()}
@@ -544,6 +569,10 @@ class Discovery:
         for text in changes:
             self.rt.events.add_system_event(time.time(), "discovery", text)
         self.rt.swap_inventory(new_inv, base_hosts)
+
+    def reload(self) -> None:
+        """The inventory built again now (1.3.0: after a vehicle's network is set)."""
+        self._reload()
 
     def own_card(self, cid: str) -> str:
         entries, i = self._entry(cid)

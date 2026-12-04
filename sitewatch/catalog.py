@@ -55,6 +55,9 @@ METRICS: dict[str, MetricSpec] = {
     "allstop_estops": MetricSpec("Base e-stops connected", "", 0),
     "allstop_clients": MetricSpec("Clients connected", "", 0),
     "allstop_msgs_per_min": MetricSpec("Messages a minute", "", 0),
+    # 1.3.0: the All-Stop's licenses - Ignition's (no login: its trial status) and EMQX's when it has one
+    "allstop_ignition_license": MetricSpec("Ignition license", "", 0, {2: "Licensed", 1: "Trial", 0: "Expired"}),
+    "allstop_emqx_license_days": MetricSpec("EMQX license days left", "", 0),
     "netmaker_nodes_online": MetricSpec("Nodes online", "", 0),
     # cell modem (private Celona LTE or a public carrier)
     "cell_connected": MetricSpec("Cell network", "", 0, {1: "Connected", 0: "Not connected"}),
@@ -72,6 +75,10 @@ METRICS: dict[str, MetricSpec] = {
     "vcu_temp_c": MetricSpec("Board temp", "°C", 0),
     "vcu_supply_v": MetricSpec("Supply voltage", "V", 1),
     "vcu_cpu_pct": MetricSpec("CPU", "%", 0),
+    # 1.3.0: the VCU's settings in Mobius (drivers/vcu_settings.py) - shared with another vehicle's VCU?
+    "vcu_subsystem_dup": MetricSpec("Subsystem ID", "", 0, {0: "Unique", 1: "Shared"}),
+    "vcu_dks_dup": MetricSpec("DKS", "", 0, {0: "Unique", 1: "Shared"}),
+    "vcu_name_dup": MetricSpec("VCUs with this name", "", 0, {0: "One", 1: "More than one"}),
     # GNSS (from Mobius)
     "gnss_mode": MetricSpec("GNSS fix", "", 0,
                             {4: "RTK fixed", 5: "RTK float", 2: "DGPS", 1: "Autonomous", 0: "No fix"}),
@@ -234,11 +241,13 @@ TYPES: dict[str, TypeSpec] = {t.key: t for t in [
               C("up", "Tunnel up (Netmaker Pro)", ("wg_up_pct", "Up"), ymin=0, ymax=100)),
              source="netmaker", ping=False),
     TypeSpec("allstop", "All-Stop broker (EMQX)", "AS", 15,
-             ("allstop_vehicles", "allstop_estops", "allstop_msgs_per_min"),
+             ("allstop_vehicles", "allstop_estops", "allstop_msgs_per_min", "allstop_ignition_license"),
              (C("vehicles", "Vehicles connected to All-Stop", ("allstop_vehicles", "Vehicles"), primary=True, ymin=0),
               C("clients", "Base e-stops and all clients", ("allstop_estops", "Base e-stops"), ("allstop_clients", "All clients"), ymin=0),
               C("msgs", "Messages a minute (activity)", ("allstop_msgs_per_min", "Messages"), ymin=0),
               C("api", "EMQX API", ("allstop_api_ok", "API"), kind="state"),
+              C("license", "Ignition license (1.3.0)", ("allstop_ignition_license", "License"), kind="state"),
+              C("emqx_license", "EMQX license days left", ("allstop_emqx_license_days", "Days")),
               RTT)),
     TypeSpec("netmaker", "Netmaker gateway", "NM", 30,
              ("netmaker_nodes_online", "tcp_ms"),
@@ -370,12 +379,38 @@ TYPES: dict[str, TypeSpec] = {t.key: t for t in [
     TypeSpec("host", "Network device", "NET", 10,
              ("ping_rtt_ms", "ping_loss_pct"),
              (RTT, LOSS)),
+    # 1.3.0: a vehicle's base E-stop, from its VCU's settings in Mobius (pinged; the E-Stop / All-Stop bubble)
+    TypeSpec("estop", "Base E-stop", "ES", 10,
+             ("ping_rtt_ms", "ping_loss_pct"),
+             (RTT, LOSS)),
 ]}
 
 # Path view: which component types count as each hop of a vehicle's chain.
 VEHICLE_RADIO_TYPES = ("rajant", "cell_modem")
 VEHICLE_ROUTER_TYPES = ("mikrotik", "westermo")
 ACCESS_TYPES = {"rajant": ("rajant",), "celona": ("celona_ap", "celona_edge")}
+# 1.3.0: a vehicle's network - set on its page (admin), or devices.xlsx's Access column. Rajant / Celona: the site's
+# own mesh / LTE nodes; Starlink / cell: the vehicle's own dish or modem (else its IP's ping) is the link.
+NETWORKS = {"rajant": "Rajant mesh", "celona": "Celona private LTE", "starlink": "Starlink", "cell": "Cell modem"}
+OWN_LINK_TYPES = {"starlink": ("starlink",), "cell": ("cell_modem",)}
+_NETWORK_WORDS = {"rajant": "rajant", "mesh": "rajant", "rajant mesh": "rajant", "celona": "celona",
+                  "celona lte": "celona", "celona private lte": "celona", "starlink": "starlink", "cell": "cell",
+                  "cellular": "cell", "cell modem": "cell", "modem": "cell"}
+
+
+def norm_network(text) -> str | None:
+    """'Starlink', 'cell modem', 'Rajant' -> starlink / cell / rajant; None for anything else."""
+    return _NETWORK_WORDS.get(" ".join(str(text or "").lower().split()))
+
+
+def vehicle_network(g) -> str | None:
+    """A vehicle's network: its own setting, else the device that is the link (a Rajant, a cell modem, a Starlink),
+    else None - "Network not set" (1.3.0: no longer "Rajant mesh" for a vehicle with no Rajant)."""
+    net = norm_network(getattr(g, "access", None))
+    if net:
+        return net
+    types = {c.type for c in g.components}
+    return "rajant" if "rajant" in types else "cell" if "cell_modem" in types else "starlink" if "starlink" in types else None
 
 
 def metric_spec(name: str) -> MetricSpec:

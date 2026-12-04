@@ -411,6 +411,24 @@ table.comps .why { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
 .edge.s-critical .line { background: var(--s-critical); }
 .edge.s-ok .line { background: var(--s-ok); }
 .path-note { padding: 0 16px 12px; font-size: 12px; color: var(--muted); }
+/* 1.3.0: the E-Stop / All-Stop bubble on a short line below the VCU */
+.hop-stack { display: flex; flex-direction: column; align-items: center; }
+.branch-line { width: 3px; height: 16px; background: var(--axis); border-radius: 2px; margin: 4px 0; }
+.hop.branch { width: 150px; }
+.hop.branch .ring { width: 36px; height: 36px; }
+.hop.branch .ring svg { width: 18px; height: 18px; }
+.hop.branch .blines { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 4px; }
+.hop.branch .bl { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hop.branch .bl .sdot { width: 8px; height: 8px; }
+.hop.branch .bl.link:hover span:last-child { text-decoration: underline; }
+.minipath.has-branch { padding-bottom: 45px; }   /* path.js sets it for the number of address lines */
+.minipath .mp-anchor { position: relative; }
+.minipath .mp-branch { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 1px; white-space: nowrap; font-size: 9px; color: var(--muted); }
+.minipath .mp-last .mp-branch { left: auto; right: 0; transform: none; align-items: flex-end; }
+.minipath .mp-bline { width: 2px; height: 6px; background: var(--hair); }
+.minipath .mp-last .mp-bline { margin-right: 8px; }
+.minipath .mp-last .mp-branch .sdot { margin-right: 4px; }
+.minipath .mp-addr { font-variant-numeric: tabular-nums; line-height: 1.1; }
 
 /* power panel */
 .power-top { display: flex; gap: 26px; flex-wrap: wrap; align-items: center; padding: 14px 18px 4px; }
@@ -845,3 +863,11 @@ body.wall .split-h { margin: 0 0 4px; }
 
 /* ---------- 1.2.0: Remove from SiteWatch (admin, js/views/detail.js) ---------- */
 .remove-tool p { margin: 0 0 8px; }
+/* 1.3.0: the Vehicles page's VCU settings check */
+.vcu-clashes { list-style: none; padding: 0; margin: 4px 0 10px; display: flex; flex-direction: column; gap: 4px; }
+.vcu-clashes li { display: flex; align-items: baseline; gap: 6px; }
+.vcu-bad { color: var(--s-warning); font-weight: bold; }
+.vcu-all summary { cursor: pointer; font-size: 13px; color: var(--ink-2); margin-bottom: 6px; }
+.network-tool { margin: 6px 0 0; }
+.network-tool .field.inline { display: inline-flex; align-items: center; gap: 8px; }
+.network-tool select { width: auto; max-width: 260px; }

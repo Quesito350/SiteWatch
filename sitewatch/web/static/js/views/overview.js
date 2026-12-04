@@ -12,7 +12,8 @@ import { node, rangeLabel, store, window_ } from "../store.js";
 import { miniPath } from "../widgets/path.js";
 import { battery, sparkline, statusStrip } from "../widgets/small.js";
 import { clientsPanel } from "./clients.js";
-import { attentionRows, fillAttention, TAB_TITLE, vehicleHops } from "./common.js";
+import { vcuSettingsPanel } from "./vcusettings.js";
+import { attentionRows, fillAttention, NETWORKS, TAB_TITLE, vehicleHops, vehicleNetwork } from "./common.js";
 
 const KIND_LABEL = { trailer: "Solar trailer", tower: "Tower", building: "Building", repeater: "Repeater", core: "Network core",
   cow: "COW (base of the 60 GHz backhaul)", server: "Server", client: "Client", vehicle: "Vehicle" };
@@ -74,7 +75,7 @@ function vehicleCard(g, nav) {
   const mp = miniPath(vehicleHops(g.id));
   const asLine = h("div", { class: "as-line hidden" });        // 1.1.0: connected to All-Stop?
   c.el.append(h("div", { class: "kv" }, cells.map((x) => x.el)), asLine, mp.el, c.hist, c.footEl);
-  const net = radio || !g.components.some((x) => x.type === "host") ? ((g.access || "rajant") === "celona" ? "Celona LTE" : "Rajant mesh") : null;
+  const net = NETWORKS[vehicleNetwork(g)] || null;              // 1.3.0: Starlink / cell too; nothing when not set
   const sub = () => {                                  // + what Mobius says it is (0.9.7)
     const id = store.mobiusVehicles?.groups?.[g.id];
     return [id?.type, g.model || id?.model, net].filter(Boolean).join(" · ");
@@ -208,6 +209,8 @@ export function overviewView(root, tabId, nav) {
     tilesCap, tiles, filterBar, quietBar, issuesBox, empty, grid);
   const clients = tabId === "control" ? clientsPanel(nav) : null;      // every Mobius client PC (0.9.6)
   if (clients) root.append(clients.el);
+  const vcuCheck = tabId === "vehicles" ? vcuSettingsPanel(nav) : null;    // 1.3.0: duplicate subsystem IDs / DKS
+  if (vcuCheck) root.append(vcuCheck.el);
 
   // a tile is a filter: the URL keeps it (#/vehicles?show=critical), so a refresh or a link does too
   function setShow(st) {
@@ -339,10 +342,11 @@ export function overviewView(root, tabId, nav) {
   update();
   loadHistory();
   clients?.start();
+  vcuCheck?.start();
   if (window_().live) timer = setInterval(loadHistory, 60000);
   return {
     update,
     refreshRange() { loadHistory(); },
-    destroy() { if (timer) clearInterval(timer); clients?.destroy(); },
+    destroy() { if (timer) clearInterval(timer); clients?.destroy(); vcuCheck?.destroy(); },
   };
 }

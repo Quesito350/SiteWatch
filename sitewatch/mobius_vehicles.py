@@ -13,6 +13,12 @@ A vehicle of the inventory matched either way also gets VCU / GNSS when it has n
 pinged when that is none of its devices' addresses. devices.xlsx always wins: once it has a vehicle, the
 one added from Mobius is dropped (one Events line), as with the scan's copies (found.py).
 
+1.3.0 - each vehicle's base E-stop and All-Stop broker, from its VCU's settings in Mobius (drivers/vcu_settings.py):
+the group gets `estop_base` (the address) and `allstop` (the broker's address, or "off" when the VCU has All-Stop off),
+for the bubble beside the VCU. The base E-stop is pinged as the vehicle's "E-Stop base" device (optional - never makes
+it Offline) unless a device on SiteWatch has that address already; an All-Stop broker no device has gets a card of its
+own in the Control Room (type allstop, one Events line). A device of the site's own at that address always wins.
+
 What Mobius said last is kept in <data>/state/mobius_vehicles.json, so the vehicles are there at once after
 a restart; one unheard of for KEEP_S is dropped there. The entries are worked out again at every load
 (found.load_site_inventory) - in added.json's shape, merged by found.merge_added.
@@ -30,6 +36,7 @@ from .state import StateFile
 KEEP_S = 7 * 86400
 SAVE_EVERY_S = 600.0
 INFO = ("ip", "mac", "make", "model", "type", "comms")
+SAFETY = ("allstop_on", "allstop_ip", "estop_ip")      # 1.3.0: from the VCU's settings (fleet.settings)
 
 
 def norm(name) -> str:
@@ -58,6 +65,8 @@ class MobiusVehicles:
         building again: a vehicle to add, or a new IP."""
         now = self.clock() if now is None else now
         changed = False
+        settings = getattr(fleet, "settings", None)
+        read = settings is not None and settings.enabled and settings.at > 0      # kept from the file until read
         names = set(fleet.positions.data) | set(fleet.identity)
         for name in names:
             pos = fleet.positions.data.get(name) or {}
@@ -74,10 +83,26 @@ class MobiusVehicles:
             e["simulated"] = simulated(name, info)
             if self._wanted(name, e) and (name not in self.groups or e.get("ip") != old_ip):
                 changed = True
+            if read and self._safety(e, settings.of_vehicle([name])) and self._wanted(name, e):
+                changed = True
         self.data = {n: e for n, e in self.data.items() if now - e.get("last", 0.0) <= KEEP_S}
         if changed or now - self.saved_at >= SAVE_EVERY_S:
             self.save()
             self.saved_at = now
+        return changed
+
+    @staticmethod
+    def _safety(e: dict, vcus: list[dict]) -> bool:
+        """The newest VCU's All-Stop and base E-stop settings into `e`; True when one changed."""
+        changed = False
+        for k in SAFETY:
+            val = next((v[k] for v in vcus if v.get(k) is not None), None)
+            if e.get(k) != val:
+                changed = True
+                if val is None:
+                    e.pop(k, None)
+                else:
+                    e[k] = val
         return changed
 
     def _wanted(self, name: str, e: dict) -> bool:
@@ -95,6 +120,9 @@ class MobiusVehicles:
         by_name: dict[str, dict] = {}
         by_ip: dict[str, dict] = {}
         ids = {g.get("id") for key in ("vehicles", "control_room", "infrastructure") for g in raw.get(key) or []}
+        all_hosts = {str(c["host"]).split(":")[0] for key in ("vehicles", "control_room", "infrastructure")
+                 for g in raw.get(key) or [] for c in g.get("components") or g.get("devices") or [] if c.get("host")}
+        brokers: dict[str, int] = {}                             # 1.3.0: All-Stop address -> how many vehicles
         for g in vehicles:
             for n in (g.get("mobius_asset"), g.get("name")):
                 if n:
@@ -123,12 +151,13 @@ class MobiusVehicles:
                 group = {"id": gid, "name": g.get("name") or gid, "kind": "vehicle"}
                 if how == "ip" and not g.get("mobius_asset"):
                     group["mobius_asset"] = name
+                out += self._safety_entries(group, e, all_hosts, brokers)    # 1.3.0
                 for typ, nm in (("vcu", "VCU"), ("gnss", "GNSS")):
                     if typ not in types:
                         out.append(self._entry(group, f"{gid}-{typ}", typ, nm))
                 if ip and ip not in hosts and not ip.startswith("127."):
                     out.append(self._entry(group, f"{gid}-mobius-ip", "host", "Vehicle IP", host=ip, optional=True))
-                if group.get("mobius_asset"):                    # the Mobius name, even with nothing to add
+                if any(group.get(k) for k in ("mobius_asset", "allstop", "estop_base")):   # even with nothing to add
                     out.append({"key": f"mobius:{name}:link", "tab": "vehicles", "group": group, "component": None})
                 said = f"linked:{gid}"
                 if self.told.get(name) != said:
@@ -149,16 +178,51 @@ class MobiusVehicles:
             group = {"id": gid, "name": name, "kind": "vehicle", "mobius_asset": name}
             if e.get("model"):
                 group["model"] = e["model"]
+            safety = self._safety_entries(group, e, all_hosts, brokers)   # 1.3.0: sets the group's fields first
             out.append(self._entry(group, f"{gid}-vcu", "vcu", "VCU"))
             out.append(self._entry(group, f"{gid}-gnss", "gnss", "GNSS"))
             if ip and not ip.startswith("127."):
                 out.append(self._entry(group, f"{gid}-ip", "host", "Vehicle IP", host=ip, mac=e.get("mac"), optional=True))
+            out += safety
             if self.told.get(name) != "auto":
                 lines.append(f"Added from Mobius: {name}" + (f" ({what})" if what else ""))
                 self.told[name] = "auto"
+        several = len(brokers) > 1
+        for addr, n in sorted(brokers.items()):                  # 1.3.0: a card for a broker nobody has added
+            if addr in all_hosts:
+                continue
+            bid = f"allstop-{slug(addr)}"
+            if bid in ids:
+                continue
+            ids.add(bid)
+            out.append({"key": f"mobius:{bid}", "tab": "control",
+                        "group": {"id": bid, "name": f"All-Stop {addr}" if several else "All-Stop", "kind": "server"},
+                        "component": {"id": f"{bid}-broker", "type": "allstop", "name": "All-Stop broker", "host": addr}})
+            said = f"allstop:{addr}"
+            if self.told.get(said) != "added":
+                lines.append(f"Added from the VCUs' settings in Mobius: the All-Stop broker at {addr} "
+                             + ("(1 vehicle uses it)" if n == 1 else f"({n} vehicles use it)"))
+                self.told[said] = "added"
         self.groups, self.auto = groups, auto
         self.save()
         return out, lines
+
+    def _safety_entries(self, group: dict, e: dict, hosts: set, brokers: dict) -> list:
+        """1.3.0: the vehicle's All-Stop / base E-stop as group fields, and its E-Stop base device to ping - unless
+        a device on SiteWatch (or another vehicle's E-Stop base) has that address already."""
+        out = []
+        on, broker, est = e.get("allstop_on"), e.get("allstop_ip"), e.get("estop_ip")
+        if on == 0:
+            group["allstop"] = "off"
+        elif broker:
+            group["allstop"] = broker
+            brokers[broker] = brokers.get(broker, 0) + 1
+        if est:
+            group["estop_base"] = est
+            if est not in hosts:
+                hosts.add(est)                                   # one device per address: the next vehicle reuses it
+                out.append(self._entry(group, f"{group['id']}-estop", "estop", "E-Stop base", host=est, optional=True))
+        return out
 
     @staticmethod
     def _entry(group: dict, cid: str, typ: str, name: str, host: str | None = None, mac: str | None = None,
@@ -175,11 +239,11 @@ class MobiusVehicles:
     # -- what the pages show --------------------------------------------------------------------
     def public(self, now: float | None = None) -> dict:
         """{"groups": {group id: identity}, "others": [identity of the ones with no vehicle - the simulator's]}.
-        identity = {name, ip, mac, make, model, type, comms, last, simulated, auto}."""
+        identity = {name, ip, mac, make, model, type, comms, last, simulated, auto, allstop_on, allstop_ip, estop_ip}."""
         now = self.clock() if now is None else now
         groups, others = {}, []
         for name, e in sorted(self.data.items()):
-            x = {"name": name, **{k: e.get(k) for k in INFO}, "last": e.get("last"),
+            x = {"name": name, **{k: e.get(k) for k in INFO + SAFETY}, "last": e.get("last"),
                  "simulated": bool(e.get("simulated")), "auto": name in self.auto}
             gid = self.groups.get(name)
             if gid:

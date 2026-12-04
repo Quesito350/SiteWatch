@@ -97,6 +97,19 @@ async def mobius_vehicles(request: Request):
     return {"enabled": True, **mv.public()} if mv is not None else {"enabled": False, "groups": {}, "others": []}
 
 
+@router.get("/vcu-settings")
+async def vcu_settings(request: Request):
+    """1.3.0: each VCU's settings as Mobius has them (subsystem ID, DKS, All-Stop broker, base E-stop) and the
+    clashes - the Vehicles page's VCU settings check. Live mode with the map's `vcu_setting` values."""
+    fleet = rt(request).fleet
+    if fleet is None or not fleet.settings.enabled:
+        return {"enabled": False, "vcus": [], "clashes": []}
+    out = fleet.settings.public()
+    for v in out["vcus"]:
+        v["group"] = fleet.vehicle_of(v["vehicle"])
+    return out
+
+
 @router.get("/meta")
 async def meta(request: Request):
     r = rt(request)

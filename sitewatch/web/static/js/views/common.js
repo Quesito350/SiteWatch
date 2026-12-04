@@ -12,20 +12,40 @@ export const TAB_TITLE = { vehicles: "Vehicles", control: "Control Room", infras
 const RADIO = ["rajant", "cell_modem"];
 const ROUTER = ["mikrotik", "westermo"];
 
+// 1.3.0: a vehicle's network (catalog.NETWORKS) - set on its page by an admin or in devices.xlsx (Access), else the
+// device that is the link; null = not set (no longer "Rajant mesh" for a vehicle with no Rajant, e.g. on Starlink).
+export const NETWORKS = { rajant: "Rajant mesh", celona: "Celona private LTE", starlink: "Starlink", cell: "Cell modem" };
+const NET_SHORT = { rajant: "Mesh", celona: "LTE", starlink: "Starlink", cell: "Cell" };
+const SITE_NODES = { rajant: ["rajant"], celona: ["celona_ap", "celona_edge"] };
+const OWN_LINK = { starlink: ["starlink"], cell: ["cell_modem"] };
+export function vehicleNetwork(g) {
+  const a = String(g.access || "").toLowerCase();
+  if (NETWORKS[a]) return a;
+  const types = new Set(g.components.map((c) => c.type));
+  return types.has("rajant") ? "rajant" : types.has("cell_modem") ? "cell" : types.has("starlink") ? "starlink" : null;
+}
+
 // Same chain as the server's History.path(), built from the inventory.
 export function vehicleHops(gid) {
   const g = store.groups[gid];
-  const access = (g.access || "rajant").toLowerCase();
+  const net = vehicleNetwork(g);
   const all = Object.values(store.comps);
   const hops = [];
   const server = all.find((c) => c.type === "mobius_server");
   if (server) hops.push({ key: "server", label: "Mobius Server", comp: server.id });
   const core = Object.values(store.groups).find((x) => x.tab === "infrastructure" && x.kind === "core");
   if (core) hops.push({ key: "core", label: "Site network", group: core.id });
-  const accTypes = access === "celona" ? ["celona_ap", "celona_edge"] : ["rajant"];
-  hops.push({ key: "access", label: access === "celona" ? "Celona private LTE" : "Rajant mesh",
-    comps: all.filter((c) => accTypes.includes(c.type) && c.tab === "infrastructure").map((c) => c.id) });
-  const radio = g.components.find((c) => RADIO.includes(c.type));
+  let own = null;
+  if (SITE_NODES[net]) {
+    hops.push({ key: "access", label: NETWORKS[net], short: NET_SHORT[net],
+      comps: all.filter((c) => SITE_NODES[net].includes(c.type) && c.tab === "infrastructure").map((c) => c.id) });
+  } else if (OWN_LINK[net]) {                   // the vehicle's own dish / modem, else its IP's ping
+    own = g.components.find((c) => OWN_LINK[net].includes(c.type)) || g.components.find((c) => c.type === "host") || null;
+    hops.push({ key: "access", label: NETWORKS[net], short: NET_SHORT[net], ...(own ? { comp: own.id, edge: "ping_rtt_ms" } : { comps: [] }) });
+  } else {
+    hops.push({ key: "access", label: "Network not set", short: "Network", comps: [] });
+  }
+  const radio = g.components.find((c) => RADIO.includes(c.type) && c !== own);
   const router = g.components.find((c) => ROUTER.includes(c.type));
   if (radio) hops.push({ key: "radio", label: radio.name, comp: radio.id, edge: "ping_rtt_ms" });
   if (router) hops.push({ key: "router", label: router.name, comp: router.id, edge: "ping_rtt_ms" });
@@ -33,7 +53,32 @@ export function vehicleHops(gid) {
     const c = g.components.find((x) => x.type === t);
     if (c) hops.push({ key: t, label: c.name, comp: c.id, edge });
   }
+  const safety = safetyHop(g, all);
+  if (safety) hops.push(safety);
   return hops;
+}
+
+// 1.3.0: the bubble on a line from the VCU - the VCU's All-Stop broker and base E-stop (its settings in Mobius),
+// coloured by the devices at those addresses. Mirrors history.py safety_hop.
+function byAddress(addr, all, g, type) {
+  if (!addr) return null;
+  const hits = all.filter((c) => c.host && String(c.host).split(":")[0] === addr);
+  return hits.find((c) => g && c.group === g.id) || hits.find((c) => c.type === type) || hits[0] || null;
+}
+
+export function safetyHop(g, all = Object.values(store.comps)) {
+  if (!g || !(g.allstop || g.estop_base)) return null;
+  const parts = [];
+  if (g.allstop) {
+    const off = g.allstop === "off";
+    const c = off ? null : byAddress(g.allstop, all, null, "allstop");
+    parts.push({ label: "All-Stop", host: off ? null : g.allstop, off, comp: c?.id || null });
+  }
+  if (g.estop_base) {
+    const c = byAddress(g.estop_base, all, g, "estop");
+    parts.push({ label: "E-Stop base", host: g.estop_base, comp: c?.id || null });
+  }
+  return { key: "estop", label: "E-Stop / All-Stop", branch: true, parts, comps: parts.map((p) => p.comp).filter(Boolean) };
 }
 
 // "Needs attention now" (the tab pages and the Overview): devices at Warning / Critical that are not hidden

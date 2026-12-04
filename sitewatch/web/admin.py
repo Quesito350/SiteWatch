@@ -285,6 +285,37 @@ async def put_coverage(request: Request, body: CoverageIn, who: Session = Depend
     return {"coverage": cov.get(body.group)}
 
 
+class NetworkIn(BaseModel):
+    group: str
+    network: str | None = None               # rajant | celona | starlink | cell; None: back to devices.xlsx's
+
+
+@router.put("/vehicle-network")
+async def put_vehicle_network(request: Request, body: NetworkIn, who: Session = Depends(require_admin)):
+    """1.3.0: a vehicle's network (Starlink, cell ...), set on its page - Mobius can't say it. Wins over
+    devices.xlsx's Access column; the inventory is built again so the path and the cards follow it."""
+    from ..catalog import NETWORKS, norm_network
+    r = rt(request)
+    d = _discovery(request)
+    if body.group not in r.inv.groups or r.inv.group_tab.get(body.group) != "vehicles":
+        raise HTTPException(400, "that vehicle is not in the inventory")
+    net = norm_network(body.network) if body.network else None
+    if body.network and not net:
+        raise HTTPException(400, f"the network is one of: {', '.join(NETWORKS)}")
+    nets = dict(r.settings_state.get("vehicle_network") or {})
+    name = r.inv.groups[body.group].name
+    if net:
+        nets[body.group] = net
+        text = f"Network of {name} set to {NETWORKS[net]}"
+    else:
+        nets.pop(body.group, None)
+        text = f"Network of {name} set back to devices.xlsx's"
+    r.settings_state.update(vehicle_network=nets)
+    d.reload()
+    _event(request, text, 0, who.name)
+    return {"ok": True, "network": net}
+
+
 # -- the discovery scan (found.py) ---------------------------------------------------------------
 def _discovery(request: Request):
     d = rt(request).discovery

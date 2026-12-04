@@ -24,6 +24,7 @@ from .rules import RuleMemory, RuleSet
 
 WATCH_INFO = ("address", "firmware", "software")   # text facts whose changes become events
 READ_NOTES = ("read_error", "vendor_error", "reader")   # a reader's complaints: a good read without them clears them
+NOT_ITS_OWN = ("estop",)   # 1.3.0: in a vehicle's group but at the base (its E-Stop base): never its colour or "last seen"
 
 
 @dataclass
@@ -206,6 +207,8 @@ class Pipeline:
                 counts[status.name.lower()] = counts.get(status.name.lower(), 0) + 1
                 if c.optional and status == Status.OFFLINE and some_required:
                     continue                     # e.g. a vehicle's Mobius IP not answering: the VCU says if it runs
+                if c.type in NOT_ITS_OWN:
+                    continue                     # 1.3.0: the base E-stop has its own bubble and dot
                 if c.id in self.unchecked and status == Status.UNKNOWN and some_checked:
                     continue                     # 1.2.0: nothing can check it (not mapped, no login, no ping) - its row says why
                 if status > worst:
@@ -219,7 +222,8 @@ class Pipeline:
                 why = "power, or both backhauls down" if self.inv.backhaul == "redundant" else "power or backhaul down"
                 reasons = [f"No device at {g.name} answers - {why}"] + reasons
             if worst == Status.OFFLINE:
-                seen = [self.state[c.id].last_seen for c in g.components if self.state[c.id].last_seen]
+                seen = [self.state[c.id].last_seen for c in g.components
+                        if self.state[c.id].last_seen and c.type not in NOT_ITS_OWN]
                 reasons = [_last_seen_text(max(seen), self.tz, now) if seen else "Never seen"]
             dirty_tabs.add(self.inv.group_tab[gid])
             self._set(gid, "group", worst, reasons[:4], counts, now, changes)

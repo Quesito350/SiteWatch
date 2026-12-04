@@ -1,4 +1,5 @@
 // Vehicle path: Mobius Server -> site network -> Rajant mesh / Celona -> radio -> router -> VCU -> VAI.
+// 1.3.0: a branch hop (the E-Stop / All-Stop bubble) hangs on a short line below the VCU, not in the row.
 
 import { h, s, setClass, setText } from "../dom.js";
 import { fmtPct, fmtValue, metricLevel, statusName } from "../fmt.js";
@@ -12,6 +13,7 @@ const GLYPH = {
   router: "M3 10h14v5H3zM6 12.5h.01M9 12.5h.01M7 10l-2-5M13 10l2-5",
   vcu: "M6 6h8v8H6zM8 3v3M12 3v3M8 14v3M12 14v3M3 8h3M3 12h3M14 8h3M14 12h3",
   vai: "M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5zM10 12.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4z",
+  estop: "M7 2.5h6l4.5 4.5v6L13 17.5H7L2.5 13V7zM6.5 10h7",
 };
 const EDGE_LABEL = { ping_rtt_ms: "", vcu_comms_latency_ms: "Mobius", vai_heartbeat_age_s: "heartbeat" };
 
@@ -30,9 +32,41 @@ function accessState(comps) {
   return { st, text: `${up}/${comps.length} up` };
 }
 
+// The branch hop's state: the worst of its devices (none on SiteWatch = unknown).
+function branchState(hop) {
+  const sts = (hop.comps || []).map((c) => node(c).s);
+  return sts.length ? Math.max(...sts) : 1;
+}
+
+function partText(p) {
+  return p.off ? `${p.label} off on this VCU` : `${p.label} ${p.host}`;
+}
+
+function branchEl(hop, onOpen) {
+  const lines = (hop.parts || []).map((p) => {
+    const dot = h("span", { class: "sdot" });
+    const line = h("div", { class: "bl" + (p.comp ? " link" : "") }, dot, h("span", { text: partText(p) }));
+    if (p.comp) line.addEventListener("click", (e) => { e.stopPropagation(); onOpen(`#/c/${p.comp}`); });
+    return { p, dot, line };
+  });
+  const hs = h("div", { class: "hs" });
+  const first = hop.comps?.[0];
+  const el = h("div", { class: "hop branch", tabindex: 0, role: "link" },
+    h("div", { class: "ring" }, glyph("estop")), h("div", { class: "hl", text: hop.label }), hs,
+    h("div", { class: "blines" }, ...lines.map((x) => x.line)));
+  if (first) {
+    el.addEventListener("click", () => onOpen(`#/c/${first}`));
+    el.addEventListener("keydown", (e) => { if (e.key === "Enter") onOpen(`#/c/${first}`); });
+  }
+  return { el, hs, lines };
+}
+
 export function pathWidget(hops, onOpen) {
   const row = h("div", { class: "path" });
   const parts = [];
+  const branches = hops.filter((x) => x.branch);
+  hops = hops.filter((x) => !x.branch);
+  const anchor = hops.find((x) => x.key === "vcu") || hops[hops.length - 1];
   hops.forEach((hop, i) => {
     if (i > 0) {
       const el = h("div", { class: "edge" }, h("div", { class: "el" }), h("div", { class: "line" }));
@@ -46,8 +80,18 @@ export function pathWidget(hops, onOpen) {
     const target = hop.comp ? `#/c/${hop.comp}` : hop.group ? `#/${store.groups[hop.group]?.tab}/${hop.group}` : "#/infrastructure";
     el.addEventListener("click", () => onOpen(target));
     el.addEventListener("keydown", (e) => { if (e.key === "Enter") onOpen(target); });
-    row.append(el);
     parts.push({ type: "hop", hop, el, hs });
+    if (hop !== anchor || !branches.length) {
+      row.append(el);
+      return;
+    }
+    const stack = h("div", { class: "hop-stack" }, el);
+    for (const b of branches) {
+      const be = branchEl(b, onOpen);
+      stack.append(h("div", { class: "branch-line" }), be.el);
+      parts.push({ type: "branch", hop: b, ...be });
+    }
+    row.append(stack);
   });
   const note = h("div", { class: "path-note" });
   const wrap = h("div", { class: "panel" }, row, note);
@@ -56,6 +100,17 @@ export function pathWidget(hops, onOpen) {
     setText(note, "Latency on each link is measured from the dashboard server (ping) or by Mobius (VCU comms latency).");
     for (const p of parts) {
       const hop = p.hop;
+      if (p.type === "branch") {
+        setClass(p.el, "s-", statusName(branchState(hop)));
+        for (const x of p.lines) {
+          const n = x.p.comp ? node(x.p.comp) : null;
+          setClass(x.dot, "s-", statusName(n ? n.s : 1));
+          x.line.title = x.p.off ? "All-Stop is turned off in this VCU's settings (Mobius)"
+            : !n ? "No device on SiteWatch has this address" : (n.s === 0 ? "OK" : n.r?.[0] || "");
+        }
+        setText(p.hs, "");
+        continue;
+      }
       if (p.type === "hop") {
         let st, sub;
         if (hop.comps) ({ st, text: sub } = accessState(hop.comps));
@@ -83,7 +138,7 @@ export function pathWidget(hops, onOpen) {
     const byKey = Object.fromEntries(hist.map((x) => [x.key, x]));
     for (const p of parts) {
       const hh = byKey[p.hop.key] || {};
-      if (p.type === "hop") {
+      if (p.type === "hop" || p.type === "branch") {
         const a = hh.availability;
         const st = a == null ? 1 : a >= 99 ? 0 : a >= 95 ? 3 : 4;
         setClass(p.el, "s-", statusName(st));
@@ -103,17 +158,33 @@ export function pathWidget(hops, onOpen) {
 export function miniPath(hops) {
   const row = h("div", { class: "minipath", "aria-label": "Path to the vehicle" });
   const dots = [];
+  const branches = hops.filter((x) => x.branch);
+  hops = hops.filter((x) => !x.branch);
+  const anchor = hops.find((x) => x.key === "vcu") || hops[hops.length - 1];
   hops.forEach((hop, i) => {
     if (i) row.append(h("span", { class: "mp-link" }));
     const d = h("span", { class: "sdot" });
-    row.append(h("span", { class: "mp-node" }, d, h("span", { text: { server: "Server", core: "Site", access: hop.label.startsWith("Celona") ? "LTE" : "Mesh", radio: "Radio", router: "Router", vcu: "VCU", vai: "VAI" }[hop.key] || hop.key })));
+    const nd = h("span", { class: "mp-node" }, d, h("span", { text: { server: "Server", core: "Site", access: hop.short || "Mesh", radio: "Radio", router: "Router", vcu: "VCU", vai: "VAI" }[hop.key] || hop.key }));
+    row.append(nd);
     dots.push({ hop, d });
+    if (hop === anchor && branches.length) {          // 1.3.0: the E-Stop dot hanging off the VCU, its addresses under it
+      row.classList.add("has-branch");
+      row.style.paddingBottom = `${34 + 11 * Math.max(...branches.map((b) => (b.parts || []).length))}px`;   // its lines
+      nd.classList.add("mp-anchor");
+      if (i === hops.length - 1) nd.classList.add("mp-last");
+      for (const b of branches) {
+        const bd = h("span", { class: "sdot" });
+        nd.append(h("span", { class: "mp-branch" }, h("span", { class: "mp-bline" }), bd, h("span", { text: "E-Stop" }),
+          ...(b.parts || []).map((p) => h("span", { class: "mp-addr", text: p.off ? "All-Stop off" : `${p.label === "All-Stop" ? "AS" : "ES"} ${p.host}` }))));
+        dots.push({ hop: b, d: bd });
+      }
+    }
   });
   function update() {
     for (const { hop, d } of dots) {
-      const st = hop.comps ? accessState(hop.comps).st : node(hop.comp || hop.group).s;
+      const st = hop.branch ? branchState(hop) : hop.comps ? accessState(hop.comps).st : node(hop.comp || hop.group).s;
       setClass(d, "s-", statusName(st));
-      d.title = hop.label;
+      d.title = hop.branch ? (hop.parts || []).map(partText).join(" · ") : hop.label;
     }
   }
   return { el: row, update };

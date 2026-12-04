@@ -38,6 +38,7 @@ from ..model import CompResult, Metric
 from ..positions import VehiclePositions
 from .influx import InfluxClient, InfluxError, find_database, forget_database, q_ident
 from .mobius_map import LINK, VEHICLE_INFO, as_number, map_tables, mobius_map
+from .vcu_settings import VcuSettings
 
 log = logging.getLogger("sitewatch.drivers")
 
@@ -118,6 +119,8 @@ class MobiusPoller:
         self.info_specs = {ours: spec for ours, spec in (self.map.get("vehicle") or {}).items() if ours in VEHICLE_INFO}
         self.identity: dict[str, dict] = {}
         self.identity_at = -1e18
+        # each VCU's settings (1.3.0): subsystem ID, DKS, All-Stop broker, base E-stop - and the clashes
+        self.settings = VcuSettings(self.map.get("vcu_setting"), self.default_tag)
         self.identity_seeded = False
         self.coords: dict[str, dict[str, tuple[float, float]]] = {}     # vehicle name -> {lat / lon: (time, value)}
         self.seeded: set[tuple[str, str]] = set()
@@ -262,6 +265,8 @@ class MobiusPoller:
                         self._take(tag, s, fields)
                 if self.info_specs and self._now() - self.identity_at >= IDENTITY_EVERY_S:
                     await self._identity(c)
+                if self.settings.due(self._now()):
+                    await self.settings.read(c, self.simulated, self._now())
         except InfluxError as e:
             self.seeded.clear()                     # after the outage, look back again
             forget_database(self.url)
@@ -374,4 +379,22 @@ class MobiusPoller:
                 info[name] = got[1]
             else:
                 metrics.append(Metric(name, got[1]))
+        if typ == "vcu" and self.settings.enabled:
+            metrics += self._settings_metrics(gid, info)
         return CompResult(cid, now, True, metrics + [Metric("read_ok", 1.0, {"via": "mobius"})], info)
+
+    def _settings_metrics(self, gid: str, info: dict) -> list[Metric]:
+        """1.3.0: the VCU's subsystem ID and DKS (its page), and whether another vehicle's VCU has them."""
+        names = {v["vehicle"] for v in self.settings.vcus.values() if self._group(v["vehicle"]) == gid}
+        nt = self.settings.notes(names)
+        if nt.get("subsystem_id") is not None:
+            info["Subsystem_ID"] = f"{nt['subsystem_id']:g}"
+        if nt.get("dks") is not None:
+            info["DKS"] = f"{nt['dks']:g}"
+        out = []
+        for key, metric in (("subsystem_id_dup", "vcu_subsystem_dup"), ("dks_dup", "vcu_dks_dup"),
+                            ("name_dup", "vcu_name_dup")):
+            if key in nt:
+                hit, note = nt[key]
+                out.append(Metric(metric, 1.0 if hit else 0.0, note=note))
+        return out

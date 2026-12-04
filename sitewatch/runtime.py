@@ -264,6 +264,8 @@ class Runtime:
         while True:
             await asyncio.sleep(VEHICLES_EVERY_S)
             try:
+                for text in self.fleet.settings.take_lines() if self.fleet is not None else []:
+                    self.events.add_system_event(time.time(), "mobius", text)        # 1.3.0: VCU clashes
                 if not self.mobius_vehicles.update(self.fleet):
                     continue
                 added = self.discovery.added if self.discovery is not None else None

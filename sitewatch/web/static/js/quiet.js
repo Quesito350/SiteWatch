@@ -11,14 +11,17 @@ import { node, notify, store } from "./store.js";
 function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private window */ } }
 
+// 1.3.0: a vehicle's E-Stop base is at the base station and always answers - it never says the vehicle is there.
+const own = (g) => g.components.filter((c) => c.type !== "estop");
+
 // When anything of the group last answered (seconds), or null.
 export function lastHeard(g) {
   let t = null;
-  for (const c of g.components) {
+  for (const c of own(g)) {
     const s = node(c.id).seen;
     if (s && (t == null || s > t)) t = s;
   }
-  const checked = g.components.some((c) => node(c.id).poll != null);
+  const checked = own(g).some((c) => node(c.id).poll != null);
   const m = checked ? null : store.mobius?.groups?.[g.id];
   if (m && (t == null || m > t)) t = m;
   return t;
@@ -29,7 +32,7 @@ export function isQuiet(g, { always = false, now = Date.now() / 1000 } = {}) {
   if (!always && store.mode !== "live") return false;
   const hq = store.meta?.hide_quiet || {};
   if (!hq.min || !(hq.tabs || []).includes(g.tab)) return false;
-  if (!g.components.some((c) => node(c.id).poll != null || node(c.id).seen != null)) return false;  // not checked at all
+  if (!own(g).some((c) => node(c.id).poll != null || node(c.id).seen != null)) return false;  // not checked at all
   const since = lastHeard(g) ?? store.meta.started ?? now;
   return now - since > hq.min * 60;
 }

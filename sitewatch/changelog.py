@@ -7,6 +7,28 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.3.0", "2026-12-04", [
+        "VCU settings check: SiteWatch reads each VCU's subsystem ID and DKS from Mobius and flags a subsystem ID or a "
+        "DKS used by two vehicles' VCUs, and a vehicle name reported by two VCUs. The VCU turns Warning with the other "
+        "vehicle's name while it is on; the Vehicles page lists every duplicate (vehicles that are off too) and every "
+        "VCU's IDs; Events says when one appears and when it clears. Mobius's simulator vehicles are left out and DKS 0 "
+        "counts as none. It needs devices.xlsx's Mobius map rows of Type vcu_setting.",
+        "E-Stop / All-Stop bubble: a vehicle's page shows a bubble on a line below the VCU with its All-Stop broker and "
+        "base E-stop addresses (from the VCU's settings in Mobius), coloured by their pings, or \"All-Stop off on this "
+        "VCU\". The vehicle card shows an E-Stop dot under the VCU dot. Each base E-stop is pinged as the vehicle's "
+        "E-Stop base device (it never makes the vehicle Offline), and an All-Stop broker no device has yet gets an "
+        "All-Stop card in the Control Room.",
+        "All-Stop licenses: the All-Stop card and page show Ignition's license - Licensed, Trial (a Warning, with the "
+        "time left) or Expired (Critical: All-Stop isn't sending RUN) - read without a login, and EMQX's license end "
+        "date when it has one (a Warning within 30 days). This works before the EMQX API key is in secrets.env; the "
+        "connected-clients list then says the key is missing.",
+        "Map: the coverage Range you type is kept (the side panel no longer clears it every 5 seconds), Enter saves, "
+        "and Save with no range asks for one instead of clearing the coverage.",
+        "A vehicle's network: as admin, set it on the vehicle's page (Rajant mesh, Starlink, Cell modem, Celona LTE) - "
+        "Mobius can't tell. The path's network bubble follows it (Starlink and cell are coloured by the vehicle's own "
+        "dish, modem or IP), and a vehicle with no Rajant and nothing set shows \"Network not set\" instead of Rajant "
+        "mesh. devices.xlsx's Access column also takes starlink and cell.",
+    ]),
     ("1.2.0", "2026-12-03", [
         "Choose what to show on the Overview: pick the vehicles, servers and locations this browser's Overview shows. "
         "The panels, their numbers, the Overview's map, the pop-ups and the Errors list follow it, and each panel says "

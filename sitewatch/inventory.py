@@ -75,8 +75,10 @@ class Group(BaseModel):
     bearing: float | None = None       # a sector antenna: where it points (degrees from north) ...
     beamwidth: float | None = None     # ... and how wide; both empty = omni
     mobius_asset: str | None = None    # vehicles: the asset name in Mobius
-    access: str | None = None          # vehicles: rajant | celona
+    access: str | None = None          # vehicles: rajant | celona | starlink | cell (1.3.0; catalog.NETWORKS)
     model: str | None = None           # vehicles: truck model text
+    allstop: str | None = None         # vehicles (1.3.0, the VCU's settings in Mobius): its All-Stop broker, or "off"
+    estop_base: str | None = None      # ... and its base E-stop's address
     expected_online: str | None = None # "Mon-Fri 06:00-18:00" | "always"; offline inside = Critical
     offline_severity: str | None = None  # critical | offline (default by tab/kind)
     sim: dict[str, Any] = Field(default_factory=dict)
@@ -396,6 +398,7 @@ class Inventory:
                 groups.append({
                     "id": g.id, "name": g.name, "kind": g.kind or ("vehicle" if tab == "vehicles" else ""),
                     "access": g.access, "model": g.model, "mobius_asset": g.mobius_asset,
+                    "allstop": g.allstop, "estop_base": g.estop_base,
                     "expected_online": g.expected_online, "offline_severity": self.offline_severity(g.id),
                                     "lat": g.lat, "lon": g.lon,
                     "coverage_m": g.coverage_m, "bearing": g.bearing, "beamwidth": g.beamwidth,

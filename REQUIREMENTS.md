@@ -53,6 +53,10 @@
 | R61 | Each browser chooses which vehicles, stations and locations its Overview shows - the panels, their numbers, its map, the pop-ups and the Errors list - without hiding them from the tab pages, alerts or reports | 1.2.0 |
 | R62 | A device that can't be checked doesn't change its card's status while the card's other devices are checked; an admin removes any device or card from SiteWatch and puts it back, without editing devices.xlsx | 1.2.0 |
 | R63 | Each Mobius server shows its own assets and clients (or says they aren't read); the site's Mobius numbers come from the site's server; each server card shows its address | 1.2.0 (test PC run pending) |
+| R64 | A subsystem ID or DKS on two vehicles' VCUs, or one vehicle name on two VCUs, is flagged on the VCU, listed on the Vehicles page and said in Events; the simulator's vehicles never count; no login setting is ever read | 1.3.0 (test PC run pending) |
+| R65 | A vehicle shows its All-Stop broker and base E-stop (from its VCU's settings) beside the VCU, pinged; an All-Stop broker nobody added gets a card | 1.3.0 (test PC run pending) |
+| R66 | The All-Stop's Ignition license (licensed, trial, expired) and EMQX license end date are shown, read without the gateway password; a trial or a license ending within a month is a Warning, expired Critical | 1.3.0 (test PC run pending) |
+| R67 | An admin sets a vehicle's network (Rajant, Starlink, cell, Celona); the path follows it; a vehicle with none set says so | 1.3.0 |
 | R51 | An admin chooses how often the dashboard checks for a new version (hourly, every 6 hours, daily, weekly, never) and whether a new version is installed by itself (pulled, restarted, health-checked, rolled back when unhealthy) or waits for an admin | 1.0.0 (test PC run pending) |
 | R52 | Each viewer can resize the Overview's panels and the map's share and make its text bigger or smaller, kept in their browser for the normal page and full screen apart | 1.0.0 |
 | R53 | A server that blocks ping is found by the scan by its open ports and can be watched by them; one address can be scanned on its own | 1.0.0 (test PC run pending) |

@@ -6,7 +6,8 @@ import asyncio
 import datetime as dt
 from zoneinfo import ZoneInfo
 
-from .catalog import ACCESS_TYPES, VEHICLE_RADIO_TYPES, VEHICLE_ROUTER_TYPES, ChartSpec, metric_spec, type_spec
+from .catalog import (ACCESS_TYPES, NETWORKS, OWN_LINK_TYPES, VEHICLE_RADIO_TYPES, VEHICLE_ROUTER_TYPES, ChartSpec,
+                      metric_spec, type_spec, vehicle_network)
 from .model import Status
 
 STEPS = [10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400]
@@ -108,7 +109,7 @@ class History:
     # -- vehicle path ---------------------------------------------------------
     def path(self, vehicle_id: str) -> list[dict]:
         g = self.inv.groups[vehicle_id]
-        access = (g.access or "rajant").lower()
+        access = vehicle_network(g)
         hops: list[dict] = []
         server = next((c for c in self.inv.comps.values() if c.type == "mobius_server"), None)
         if server:
@@ -117,12 +118,19 @@ class History:
         core = next((x for x in self.inv.tab_groups("infrastructure") if x.kind == "core"), None)
         if core:
             hops.append({"key": "core", "label": "Site network", "group": core.id})
-        acc_types = ACCESS_TYPES.get(access, ("rajant",))
-        acc = [c.id for c in self.inv.comps.values()
-               if c.type in acc_types and self.inv.group_tab[self.inv.comp_group[c.id]] == "infrastructure"]
-        hops.append({"key": "access", "label": "Celona private LTE" if access == "celona" else "Rajant mesh",
-                     "comps": acc})
-        radio = next((c for c in g.components if c.type in VEHICLE_RADIO_TYPES), None)
+        own = None
+        if access in ACCESS_TYPES:                   # the site's own mesh / LTE nodes
+            acc = [c.id for c in self.inv.comps.values()
+                   if c.type in ACCESS_TYPES[access] and self.inv.group_tab[self.inv.comp_group[c.id]] == "infrastructure"]
+            hops.append({"key": "access", "label": NETWORKS[access], "comps": acc})
+        elif access in OWN_LINK_TYPES:               # 1.3.0: Starlink / cell - the vehicle's own dish or modem, else its IP
+            own = (next((c for c in g.components if c.type in OWN_LINK_TYPES[access]), None)
+                   or next((c for c in g.components if c.type == "host"), None))
+            hops.append({"key": "access", "label": NETWORKS[access], **({"comp": own.id, "edge": "ping_rtt_ms"} if own
+                                                                         else {"comps": []})})
+        else:
+            hops.append({"key": "access", "label": "Network not set", "comps": []})
+        radio = next((c for c in g.components if c.type in VEHICLE_RADIO_TYPES and c is not own), None)
         router = next((c for c in g.components if c.type in VEHICLE_ROUTER_TYPES), None)
         if radio:
             hops.append({"key": "radio", "label": radio.label, "comp": radio.id, "edge": "ping_rtt_ms"})
@@ -132,7 +140,35 @@ class History:
             c = next((c for c in g.components if c.type == typ), None)
             if c:
                 hops.append({"key": typ, "label": c.label, "comp": c.id, "edge": edge})
+        safety = self.safety_hop(g)
+        if safety:
+            hops.append(safety)
         return hops
+
+    def by_address(self, addr: str | None, g=None, typ: str | None = None):
+        """The device on SiteWatch with this address: the vehicle's own first, then one of type `typ`, then any."""
+        if not addr:
+            return None
+        hits = [c for c in self.inv.comps.values() if c.host and str(c.host).split(":")[0] == addr]
+        own = [c for c in hits if g is not None and self.inv.comp_group.get(c.id) == g.id]
+        return next(iter(own + [c for c in hits if c.type == typ] + hits), None)
+
+    def safety_hop(self, g) -> dict | None:
+        """1.3.0: the bubble on a line from the VCU - its All-Stop broker and base E-stop (the VCU's settings in
+        Mobius), coloured by those devices. None when Mobius has neither for this vehicle."""
+        allstop, estop = getattr(g, "allstop", None), getattr(g, "estop_base", None)
+        if not (allstop or estop):
+            return None
+        parts = []
+        if allstop:
+            c = None if allstop == "off" else self.by_address(allstop, typ="allstop")
+            parts.append({"label": "All-Stop", "host": None if allstop == "off" else allstop,
+                          "off": allstop == "off", "comp": c.id if c else None})
+        if estop:
+            c = self.by_address(estop, g, "estop")
+            parts.append({"label": "E-Stop base", "host": estop, "comp": c.id if c else None})
+        return {"key": "estop", "label": "E-Stop / All-Stop", "branch": True, "parts": parts,
+                "comps": [p["comp"] for p in parts if p["comp"]]}
 
     async def path_history(self, vehicle_id: str, start: float, end: float, now: float) -> list[dict]:
         hops = self.path(vehicle_id)

@@ -38,6 +38,7 @@ DEFAULTS: dict[str, Any] = {
     "ncr_url": "",                   # 0.10.0: the Support and Test Tickets page Report a problem opens (problem_ticket.py)
     "ncr_location": "",              # its Location for this site ("" = guessed from the site's name)
     "coverage": {},                  # 1.1.0: group id -> {range_m, bearing, beam} set on the map (wins over devices.xlsx)
+    "vehicle_network": {},           # 1.3.0: vehicle group id -> rajant | celona | starlink | cell (wins over devices.xlsx)
 }
 HIDE_TABS = ("vehicles", "control", "infrastructure")
 _EMAIL = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
@@ -134,6 +135,11 @@ def validate(patch: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(value, dict) or len(value) > 200:
                 raise ValueError("coverage: {group id: {range_m, bearing, beam}}")
             out[key] = {str(k)[:80]: coverage_spec(v) for k, v in value.items()}
+        elif key == "vehicle_network":
+            from .catalog import NETWORKS, norm_network
+            if not isinstance(value, dict) or len(value) > 500 or any(not norm_network(v) for v in value.values()):
+                raise ValueError(f"vehicle_network: {{vehicle id: {' | '.join(NETWORKS)}}}")
+            out[key] = {str(k)[:80]: norm_network(v) for k, v in value.items()}
         elif key == "ncr_url":
             v = str(value or "").strip()
             if v and (not re.match(r"^https://[^\s<>\"#]+$", v) or len(v) > 300):

@@ -21,6 +21,9 @@ Besides the vehicle types (vcu, gnss, vai, mobius_ntrip):
     vehicle        (0.9.7) vehicle_ip, vehicle_mac, vehicle_make, vehicle_model, vehicle_type, vehicle_comms: what
                    each Mobius vehicle is, as text, per vehicle tag - the vehicles added from Mobius by themselves
                    (mobius_vehicles.py), their IP pinged
+    vcu_setting    (1.3.0) subsystem_id, dks, allstop_on, allstop_ip, estop_ip: each VCU's settings - a table with
+                   one row per setting, its name in `key_tag`, `keys` the setting names (drivers/vcu_settings.py):
+                   the clashes (one subsystem ID or DKS on two vehicles' VCUs) and the E-Stop / All-Stop bubble
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ EMPTY = "(empty)"                   # how the sheet writes an empty text value
 VEHICLE_INFO = ("vehicle_ip", "vehicle_mac", "vehicle_make", "vehicle_model", "vehicle_type", "vehicle_comms")
 CONNECTIONS = ("client_address", "client_state")
 TEXT_VALUES = {"vehicle": VEHICLE_INFO, "mobius_server": CONNECTIONS}     # read as text, never judged (0.9.7)
+VCU_SETTINGS = ("subsystem_id", "dks", "allstop_on", "allstop_ip", "estop_ip")   # 1.3.0 (drivers/vcu_settings.py)
 
 
 def _numbers(values) -> dict[str, float]:
@@ -52,6 +56,10 @@ def _value(spec) -> dict | None:
            "values": _numbers(spec.get("values"))}
     if spec.get("asset_tag"):
         out["asset_tag"] = str(spec["asset_tag"])
+    if spec.get("key_tag"):                       # 1.3.0 vcu_setting: the tag holding the setting's name, the names
+        out["key_tag"] = str(spec["key_tag"])
+        keys = spec.get("keys")
+        out["keys"] = [str(k).strip() for k in (keys if isinstance(keys, list) else str(keys or "").split(",")) if str(k).strip()]
     return out
 
 

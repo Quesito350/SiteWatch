@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from ..catalog import TYPES
+from ..catalog import TYPES, norm_network
 from ..drivers.cellular import kind as cell_kind
 from .ipam import IpamRow, device_name, device_type, is_spare, location_group
 from .rajant_snapshot import RajantNode
@@ -180,7 +180,7 @@ def build_inventory(sheet: Sheet, site: str, name: str | None = None, timezone: 
         gid = unique(slug(g["Group"]))
         entry: dict = {"id": gid, "name": g["Group"].strip(), "kind": kind, "components": []}
         if kind == "vehicle":
-            entry["access"] = (g["Access"] or "rajant").lower()
+            entry["access"] = norm_network(g["Access"]) or (g["Access"] or "rajant").strip().lower()   # 1.3.0: + starlink, cell
             if g["Mobius asset"]:
                 entry["mobius_asset"] = g["Mobius asset"]
         if g["Expected online"]:
@@ -328,6 +328,14 @@ def _mobius_map(sheet: Sheet, site: str, report: list[str]) -> dict:
         spec = {"measurement": table}
         if r["Field"].strip() and r["Field"].strip() != "Value":
             spec["field"] = r["Field"].strip()
+        if typ == "vcu_setting":                    # 1.3.0: Setting = "<tag> = <name>[, <name>]"
+            tag, eq, names = (r.get("Setting") or "").partition("=")
+            keys = [k.strip() for k in names.split(",") if k.strip()]
+            if not eq or not tag.strip() or not keys:
+                report.append(f"! Mobius map: row 'vcu_setting / {value}' left out - Setting must be "
+                              "'<the tag holding the setting's name> = <setting name>[, <name>]'")
+                continue
+            spec.update(key_tag=tag.strip(), keys=keys)
         values = parse_values(r["Text values"])
         if values:
             spec["values"] = values
