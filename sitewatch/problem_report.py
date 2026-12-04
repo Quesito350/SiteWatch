@@ -86,6 +86,9 @@ def build(rt, who: str, note: str, browser: dict, secrets: list[dict], logs: str
         "Vehicles from Mobius (counts only, never names or addresses): "
         + (", ".join(f"{k} {v}" for k, v in rt.mobius_vehicles.counts().items())
            if getattr(rt, "mobius_vehicles", None) else "not read"),
+        "Celona APs and Edge nodes (counts only, never names, serials or addresses): "
+        + (", ".join(f"{k} {v}" for k, v in rt.celona_cells.counts().items())
+           if getattr(rt, "celona_cells", None) and rt.inv.data.celona.customer_id else "not set up"),
         "VCU settings from Mobius (counts only, never names, ids or addresses): "
         + (", ".join(f"{k} {v}" for k, v in rt.fleet.settings.counts().items())
            if getattr(rt, "fleet", None) else "not read"),

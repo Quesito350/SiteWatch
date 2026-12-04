@@ -109,6 +109,14 @@ class NetmakerCfg(BaseModel):
     token_ref: str = "NETMAKER_TOKEN"
 
 
+class CelonaCfg(BaseModel):
+    """1.4.0: the Celona Orchestrator's API (APs and Edge nodes); the key only by name, from secrets.env."""
+    model_config = ConfigDict(extra="allow")
+    customer_id: str | None = None
+    key_ref: str = "CELONA_API_KEY"
+    url: str = "https://cso.celona.io"
+
+
 class DiscoveryCfg(BaseModel):
     """The discovery scan's extra ranges (Sites sheet Subnets); the /24s around the devices come on top."""
     model_config = ConfigDict(extra="allow")
@@ -121,6 +129,7 @@ class InventoryFile(BaseModel):
     defaults: dict[str, Any] = Field(default_factory=dict)
     mobius: MobiusCfg = Field(default_factory=MobiusCfg)
     netmaker: NetmakerCfg = Field(default_factory=NetmakerCfg)
+    celona: CelonaCfg = Field(default_factory=CelonaCfg)
     discovery: DiscoveryCfg = Field(default_factory=DiscoveryCfg)
     control_room: list[Group] = Field(default_factory=list)
     infrastructure: list[Group] = Field(default_factory=list)

@@ -428,6 +428,28 @@ function openHelp() {
 }
 
 // ---------------------------------------------------------------------------
+// 1.4.0: a card the server added while this page is open (a Mobius vehicle, a Celona AP, a device from the scan)
+// shows without a reload: a live id this page doesn't know fetches the inventory again (at most every 10 s).
+const notInInventory = new Set();
+let invAsked = 0;
+async function checkNewCards() {
+  const known = (id) => store.groups[id] || store.comps[id] || TAB_TITLE[id];
+  if (!Object.keys(store.nodes).some((id) => !known(id) && !notInInventory.has(id))) return;
+  if (Date.now() - invAsked < 10000) return;
+  invAsked = Date.now();
+  try {
+    indexInventory(await get("/api/inventory"));
+  } catch (e) {
+    console.warn("inventory not fetched", e);
+    return;
+  }
+  for (const id of Object.keys(store.nodes)) if (!known(id)) notInInventory.add(id);   // never asked for again
+  if (parseHash().parts[0] === "admin") return;            // its forms stay as they are
+  const y = window.scrollY;
+  render(true);
+  window.scrollTo(0, y);
+}
+
 watchErrors();                        // before anything else can fail
 
 async function main() {
@@ -454,6 +476,7 @@ async function main() {
       updateTabs();
       updateErrors();
       updateBackfill();
+      checkNewCards();
     }
     tickConn();
   });

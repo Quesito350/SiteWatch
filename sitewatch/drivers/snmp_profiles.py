@@ -8,11 +8,15 @@ Vendor values, from the vendor MIB files (0.8.0) - only OID numbers and our name
     Rajant  (enterprise 34861)       temperature, per-radio noise and channel busy, dropped packets
     Tachyon (enterprise 57344.1)     the 60 GHz peer: rx power, SNR, MCS, rate; radio temperature, CPU
     cell modems (cellular.py)        Sierra ALEOS, MikroTik LTE, OpenWrt (a small script via snmpd)
+    vehicle routers (1.4.0)          HOST-RESOURCES CPU / RAM, WAN traffic by interface name; MikroTik
+                                     (enterprise 14988) voltage, temperature, RouterOS version, LTE;
+                                     Westermo (enterprise 16177) from sysDescr
 A vendor part that fails leaves the standard values in place (info.vendor_error says why).
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ..model import Metric
@@ -277,6 +281,91 @@ async def _tachyon(client: SnmpClient, state: dict, now: float) -> tuple[list[Me
     return metrics, info
 
 
+# -- vehicle routers (1.4.0): MikroTik hAP lite / RB4011, Westermo Viper --------------------------
+SYS_OBJECT = "1.3.6.1.2.1.1.2.0"
+HR_CPU = "1.3.6.1.2.1.25.3.3.1.2"             # hrProcessorLoad, one row per core (%)
+HR_STORAGE = "1.3.6.1.2.1.25.2.3.1"           # .2 type .4 allocation units .5 size .6 used
+HR_RAM = "1.3.6.1.2.1.25.2.1.2"               # hrStorageRam
+IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
+MIKROTIK = "1.3.6.1.4.1.14988"
+WESTERMO = "1.3.6.1.4.1.16177"
+MT_VOLT = MIKROTIK + ".1.1.3.8.0"             # mtxrHlVoltage, dV
+MT_TEMP = MIKROTIK + ".1.1.3.10.0"            # mtxrHlTemperature, d°C
+MT_CPU_TEMP = MIKROTIK + ".1.1.3.11.0"        # mtxrHlProcessorTemperature, d°C
+MT_VERSION = MIKROTIK + ".1.1.4.4.0"          # mtxrLicVersion
+WAN_NAMES = ("wanbridge", "vlan1000", "vlan1001")   # the Router Config Tool's WAN interfaces (MikroTik / Westermo)
+
+
+def _wan(names: dict[str, str]) -> list[str]:
+    """The WAN interfaces' indexes: the configs' own names first, else any name with "wan" in it."""
+    low = {i: str(n).lower() for i, n in names.items()}
+    own = [i for i, n in low.items() if n in WAN_NAMES]
+    return own or [i for i, n in low.items() if "wan" in n]
+
+
+def _scaled(v, div: float, lo: float, hi: float) -> float | None:
+    """A sensor value in tenths, kept only when it makes sense (a board without the sensor answers 0)."""
+    if not isinstance(v, int) or v == 0:
+        return None
+    x = v / div
+    return round(x, 1) if lo <= x <= hi else None
+
+
+async def _router(client: SnmpClient, state: dict, now: float) -> tuple[list[Metric], dict]:
+    metrics: list[Metric] = []
+    info: dict = {}
+    got = await client.get([SYS_OBJECT, "1.3.6.1.2.1.1.1.0"])
+    oid, descr = str(got.get(SYS_OBJECT) or ""), _text(got.get("1.3.6.1.2.1.1.1.0")) or ""
+    make = "MikroTik" if oid.startswith(MIKROTIK) else "Westermo" if oid.startswith(WESTERMO) else ""
+    cpu = [v for _o, v in await client.walk(HR_CPU) if isinstance(v, int)]
+    if cpu:
+        metrics.append(Metric("router_cpu_pct", float(sum(cpu)) / len(cpu)))
+    for row in table(await client.walk(HR_STORAGE), HR_STORAGE).values():       # {column: value} per storage row
+        size, used = row.get(5), row.get(6)
+        if str(row.get(2)) == HR_RAM and isinstance(size, int) and isinstance(used, int) and size > 0:
+            metrics.append(Metric("router_mem_used_pct", 100.0 * used / size))
+            break
+    names = {_index(o, IF_NAME): _text(v) or "" for o, v in await client.walk(IF_NAME)}
+    wan = _wan(names)
+    if wan:
+        rx = await client.get([f"{IF_HC_IN}.{i}" for i in wan])
+        tx = await client.get([f"{IF_HC_OUT}.{i}" for i in wan])
+        r = rate(state, "wan_rx", sum(v for v in rx.values() if isinstance(v, int)) if rx else None, now)
+        t = rate(state, "wan_tx", sum(v for v in tx.values() if isinstance(v, int)) if tx else None, now)
+        if r is not None and t is not None:
+            metrics += [Metric("wan_rx_bps", r * 8), Metric("wan_tx_bps", t * 8)]
+        info["wan_interface"] = ", ".join(names[i] for i in wan)
+    if make == "MikroTik":
+        mt = await client.get([MT_VOLT, MT_TEMP, MT_CPU_TEMP, MT_VERSION])
+        volt = _scaled(mt.get(MT_VOLT), 10.0, 5.0, 60.0)
+        temp = _scaled(mt.get(MT_TEMP), 10.0, -40.0, 120.0) or _scaled(mt.get(MT_CPU_TEMP), 10.0, -40.0, 120.0)
+        if volt is not None:
+            metrics.append(Metric("router_supply_v", volt))
+        if temp is not None:
+            metrics.append(Metric("router_temp_c", temp))
+        board = descr.replace("RouterOS", "").strip()
+        info["router"] = f"MikroTik {board}".strip()
+        ver = _text(mt.get(MT_VERSION))
+        if ver:
+            info["software"] = f"RouterOS {ver}"
+        try:                                         # an LTE modem in the router: its signal (cellular.py)
+            cm, ci = await cellular.mikrotik(client, state, now)
+        except SnmpError:
+            cm, ci = [], {}
+        if cm:
+            metrics += cm
+            info.update({k: v for k, v in ci.items() if k != "cell"})
+    else:
+        first = descr.split(",")[0].strip()
+        if make and make.lower() not in first.lower():
+            first = f"{make} {first}".strip()
+        info["router"] = first[:60] or "Router"
+        m = re.search(r"WeOS[ -]?v?(\d+(?:\.\d+)+)", descr)
+        if m:
+            info["software"] = f"WeOS {m.group(1)}"
+    return metrics, info
+
+
 def _duration(s: int) -> str:
     d, rest = divmod(int(s), 86400)
     h, rest = divmod(rest, 3600)
@@ -289,4 +378,7 @@ VENDOR = {
     "cell_sierra": cellular.sierra,
     "cell_mikrotik": cellular.mikrotik,
     "cell_openwrt": cellular.openwrt,
+    "vehicle_router": _router,           # 1.4.0
+    "mikrotik": _router,
+    "westermo": _router,
 }

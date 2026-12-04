@@ -39,6 +39,8 @@ log = logging.getLogger("sitewatch")
 TRACK_S = 3.0               # the map's vehicle positions while it is open (0.9.5)
 STALL_NOTE = "The server was busy:"
 VEHICLES_EVERY_S = 60.0     # Mobius's vehicles compared with the inventory (0.9.7)
+CELONA_EVERY_S = 60.0       # 1.4.0: the Celona Orchestrator's APs and Edge nodes compared with the inventory
+CELONA_FIRST_S = 5.0
 STALL_NOTE_COUNT = 10
 TRACK_SLOW_S = 15.0
 DAY = 86400.0
@@ -48,18 +50,26 @@ def _from_mobius(text: str) -> bool:
     return text.startswith("Added from Mobius") or " in Mobius (" in text or "added from Mobius" in text
 
 
+def _kind(text: str) -> str:
+    return "mobius" if _from_mobius(text) else "discovery"
+
+
 class Runtime:
     def __init__(self, settings):
         self.settings = settings
         self.mode = settings.mode
         self.inv_changes: list[str] = []       # for the Events list once it is open (start)
         self.mobius_vehicles = None            # live mode: the vehicles straight from Mobius (0.9.7)
+        self.celona_cells = None               # live mode: the APs and Edge nodes from the Celona Orchestrator (1.4.0)
         if self.mode == "live":            # + devices added from the discovery scan, + followed addresses
+            from .celona_cells import CelonaCells
             from .found import load_site_inventory
             from .mobius_vehicles import MobiusVehicles
             self.mobius_vehicles = MobiusVehicles(settings.data_dir)
+            self.celona_cells = CelonaCells(settings.data_dir)
             self.inv, self.base_hosts, self.inv_changes = load_site_inventory(settings.inventory, settings.data_dir,
-                                                                              mobius=self.mobius_vehicles)
+                                                                              mobius=self.mobius_vehicles,
+                                                                              celona=self.celona_cells)
         else:
             self.inv = load_inventory(settings.inventory)
             self.base_hosts = {cid: c.host for cid, c in self.inv.comps.items()}
@@ -112,7 +122,7 @@ class Runtime:
                 await self._wipe_sim_history(Path(db_path))
         self.events = EventStore(db_path)
         for text in self.inv_changes:        # an added device the inventory has now, a followed address it overrides
-            self.events.add_system_event(time.time(), "mobius" if _from_mobius(text) else "discovery", text)
+            self.events.add_system_event(time.time(), _kind(text), text)
         self.pipeline = Pipeline(self.inv, self.rules, self.tsdb, self.events)
         self.history = History(self.inv, self.rules, self.tsdb, self.events)
         tz = self.pipeline.tz
@@ -155,6 +165,8 @@ class Runtime:
             if self.fleet is not None:
                 self.tasks.append(asyncio.create_task(self._track_vehicles()))
                 self.tasks.append(asyncio.create_task(self._vehicles_from_mobius()))
+            if self.inv.data.celona.customer_id:      # 1.4.0: Celona APs and Edge nodes, cards and pins by themselves
+                self.tasks.append(asyncio.create_task(self._cells_from_celona()))
             if self.inv.data.mobius.influx_url:       # everything else Mobius has, for the pages
                 from .drivers.mobius_explore import MobiusExplorer
                 self.mobius = MobiusExplorer(self.inv)
@@ -260,7 +272,6 @@ class Runtime:
         """Every VEHICLES_EVERY_S: a vehicle Mobius knows that the dashboard has not got yet, or a new IP, and the
         inventory is built again with it - its card, its Mobius values, its IP pinged - without a restart
         (mobius_vehicles.py). Each change is one Events line."""
-        from .found import load_site_inventory
         while True:
             await asyncio.sleep(VEHICLES_EVERY_S)
             try:
@@ -268,16 +279,46 @@ class Runtime:
                     self.events.add_system_event(time.time(), "mobius", text)        # 1.3.0: VCU clashes
                 if not self.mobius_vehicles.update(self.fleet):
                     continue
-                added = self.discovery.added if self.discovery is not None else None
-                inv, base, changes = load_site_inventory(self.settings.inventory, self.settings.data_dir, added=added,
-                                                         mobius=self.mobius_vehicles)
-                for text in changes:
-                    self.events.add_system_event(time.time(), "mobius" if _from_mobius(text) else "discovery", text)
-                self.swap_inventory(inv, base)
+                self._rebuild()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - never stop over one bad vehicle
                 log.exception("vehicles from Mobius not updated")
+
+    def _rebuild(self) -> None:
+        """The inventory built again (Mobius's vehicles, Celona's APs) and swapped in, one Events line per change."""
+        from .found import load_site_inventory
+        added = self.discovery.added if self.discovery is not None else None
+        inv, base, changes = load_site_inventory(self.settings.inventory, self.settings.data_dir, added=added,
+                                                 mobius=self.mobius_vehicles, celona=self.celona_cells)
+        for text in changes:
+            self.events.add_system_event(time.time(), _kind(text), text)
+        self.swap_inventory(inv, base)
+
+    async def _cells_from_celona(self) -> None:
+        """1.4.0: every CELONA_EVERY_S, the Celona Orchestrator's AP and Edge node lists (the same fetch the Celona
+        cards read, drivers/celona.py); an AP or node added, gone or moved on its map, and the inventory is built again
+        (celona_cells.py) - its card and pin without a restart. A failed fetch changes nothing here: the Celona card
+        says why."""
+        from .drivers.celona import CelonaError, api_for
+        wait = CELONA_FIRST_S
+        while True:
+            await asyncio.sleep(wait)
+            wait = CELONA_EVERY_S
+            try:
+                api = api_for(self.inv.data.celona)
+                if api is None or api.missing():
+                    continue
+                try:
+                    aps, nodes = await api.get(time.time())
+                except CelonaError:
+                    continue
+                if self.celona_cells.update(aps, nodes):
+                    self._rebuild()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - never stop over one odd AP
+                log.exception("Celona APs not updated")
 
     async def _track_vehicles(self) -> None:
         """While someone has the Map open: the vehicles' positions every TRACK_S (MobiusPoller.poll_positions),

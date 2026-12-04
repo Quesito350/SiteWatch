@@ -434,6 +434,9 @@ class SimWorld:
     def _s_westermo(self, c, gid, t, degrade):
         return self._vehicle_router(c, gid, t, degrade, False)
 
+    def _s_vehicle_router(self, c, gid, t, degrade):           # 1.4.0: a Mobius vehicle's router
+        return self._vehicle_router(c, gid, t, degrade, False)
+
     def _s_cell_modem(self, c, gid, t, degrade):
         s = self.seed[c.id]
         if not self.veh_link(gid, t):
@@ -639,7 +642,7 @@ class SimWorld:
         lt = self.local(t)
         handhelds = 3 + round(2 * vnoise(s + 1, t, 1800)) if 6 <= lt.hour < 18 and lt.weekday() < 5 else 0
         rtt, loss = self._ping(s, t, 2.5, degrade)
-        return self._ok(c, t, {"ping_rtt_ms": rtt, "ping_loss_pct": loss,
+        return self._ok(c, t, {"ping_rtt_ms": rtt, "ping_loss_pct": loss, "celona_ap_state": 4, "celona_radios_down": 0,
                                "celona_ues": handhelds + self.active_vehicles(t, "celona")})
 
     def _s_celona_edge(self, c, gid, t, degrade):
@@ -649,7 +652,14 @@ class SimWorld:
         aps = [x for x in self.inv.comps.values() if x.type == "celona_ap"]
         up = sum(1 for x in aps if self.sample_cached(x.id, t).reachable)
         rtt, loss = self._ping(s, t, 1.2, degrade)
-        return self._ok(c, t, {"ping_rtt_ms": rtt, "ping_loss_pct": loss, "celona_aps_up": up})
+        return self._ok(c, t, {"ping_rtt_ms": rtt, "ping_loss_pct": loss, "celona_aps_up": up, "celona_aps": len(aps),
+                               "celona_edge_state": 4, "celona_cpu_pct": 22 + 8 * (1 + vnoise(s + 2, t, 600)),
+                               "celona_mem_pct": 61 + 3 * vnoise(s + 3, t, 3600)})
+
+    def _s_celona_cloud(self, c, gid, t, degrade):                  # 1.4.0: the Orchestrator's API
+        aps = [x for x in self.inv.comps.values() if x.type == "celona_ap"]
+        up = sum(1 for x in aps if self.sample_cached(x.id, t).reachable)
+        return self._ok(c, t, {"tcp_ms": 60 + 20 * vnoise(self.seed[c.id], t, 300), "celona_aps": len(aps), "celona_aps_up": up})
 
     def sample_cached(self, cid: str, t: float) -> CompResult:
         return self._c(("sample", cid), lambda: self.sample(cid, t))

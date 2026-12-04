@@ -13,6 +13,14 @@ class ModbusError(Exception):
     pass
 
 
+class ModbusRefused(ModbusError):
+    """1.4.0: the device answered with a Modbus exception (e.g. no such unit) - the connection itself is fine."""
+
+    def __init__(self, text: str, code: int):
+        super().__init__(text)
+        self.code = code
+
+
 class ModbusClient:
     """One TCP connection to one device; `async with ModbusClient(host) as m:`."""
 
@@ -58,7 +66,7 @@ class ModbusClient:
             raise ModbusError("unexpected Modbus answer")
         if body[0] == 0x83:
             code = body[1] if len(body) > 1 else 0
-            raise ModbusError(f"Modbus error at unit {unit} register {address}: {EXCEPTIONS.get(code, code)}")
+            raise ModbusRefused(f"Modbus error at unit {unit} register {address}: {EXCEPTIONS.get(code, code)}", code)
         if body[0] != 3 or len(body) < 2 or body[1] != 2 * count or len(body) < 2 + 2 * count:
             raise ModbusError("bad Modbus answer")
         return list(struct.unpack(f">{count}H", body[2:2 + 2 * count]))

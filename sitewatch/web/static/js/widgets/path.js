@@ -118,7 +118,7 @@ export function pathWidget(hops, onOpen) {
           const n = node(hop.comp || hop.group);
           st = n.s;
           const c = hop.comp ? store.comps[hop.comp] : null;
-          sub = n.s === 0 ? (c?.host || "OK") : (n.r?.[0] || "");
+          sub = n.s === 0 ? ((hop.key === "router" && n.i?.router) || c?.host || "OK") : (n.r?.[0] || "");   // 1.4.0
         }
         setClass(p.el, "s-", statusName(st));
         p.el.title = sub;

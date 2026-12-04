@@ -100,8 +100,15 @@ metrics:
   unifi_cpu_pct:          {warn: 85, crit: 95, for: 2m}
   unifi_mem_pct:          {warn: 90}
 
-  # Celona
+  # Celona (1.4.0: from the Celona Orchestrator - 4 Up, 5 Down)
   celona_aps_up:          {zero: critical}
+  celona_ap_state:        {enum: {"4": ok, "5": critical, "*": warning}}
+  celona_edge_state:      {enum: {"4": ok, "5": critical, "*": warning}}
+  celona_radios_down:     {warn: 1, for: 2m}
+  celona_sas_ok:          {enum: {"0": warning, "*": ok}, for: 5m}
+  celona_ptp_ok:          {enum: {"0": warning, "*": ok}, for: 5m}
+  celona_cpu_pct:         {warn: 90, for: 10m}
+  cloud_ok:               {zero: unknown}   # a device read only from a cloud (Celona) that is not reached: grey, not Offline
 
   # Mobius server, InfluxDB, NTRIP, clients and Windows hosts
   mobius_up:              {zero: critical}

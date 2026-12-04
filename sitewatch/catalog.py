@@ -137,6 +137,18 @@ METRICS: dict[str, MetricSpec] = {
     # Celona
     "celona_ues": MetricSpec("Connected devices", "", 0),
     "celona_aps_up": MetricSpec("APs up", "", 0),
+    # 1.4.0: from the Celona Orchestrator (drivers/celona.py)
+    "celona_ap_state": MetricSpec("Celona status", "", 0, {4: "Up", 5: "Down", 0: "Unknown", 1: "New", 2: "Pending",
+                                                          3: "Provisioned", 6: "Deployed"}),
+    "celona_edge_state": MetricSpec("Edge status", "", 0, {4: "Up", 5: "Down", 0: "Unknown", 1: "New", 2: "Pending",
+                                                          3: "Provisioned", 6: "Deployed"}),
+    "celona_radios_down": MetricSpec("Radios down", "", 0),
+    "celona_sas_ok": MetricSpec("SAS grant", "", 0, {1: "Authorized", 0: "Not authorized"}),
+    "celona_ptp_ok": MetricSpec("PTP sync", "", 0, {1: "Synced", 0: "Not synced"}),
+    "celona_aps": MetricSpec("APs", "", 0),
+    "celona_cpu_pct": MetricSpec("CPU", "%", 0),
+    "celona_mem_pct": MetricSpec("Memory", "%", 0),
+    "cloud_ok": MetricSpec("Cloud API", "", 0, {1: "Read", 0: "Not reached"}),     # labelled via=celona
     # Mobius server / InfluxDB / NTRIP / clients
     "mobius_up": MetricSpec("Mobius service", "", 0, {1: "Up", 0: "Down"}),
     "mobius_clients": MetricSpec("Connected clients", "", 0),
@@ -215,6 +227,15 @@ TYPES: dict[str, TypeSpec] = {t.key: t for t in [
               C("temp", "Temperature", ("router_temp_c", "Temperature")),
               C("volt", "Supply voltage", ("router_supply_v", "Supply voltage")),
               C("wg", "WireGuard handshake age", ("wg_handshake_age_s", "Handshake age"), ymin=0),
+              LOSS)),
+    # 1.4.0: a Mobius vehicle's IP is its router (the VCU sits behind it); read over SNMPv3 once the router has it
+    TypeSpec("vehicle_router", "Vehicle router", "RTR", 30,
+             ("ping_rtt_ms", "router_cpu_pct", "router_temp_c"),
+             (RTT,
+              C("cpu", "CPU and memory", ("router_cpu_pct", "CPU"), ("router_mem_used_pct", "Memory"), ymin=0, ymax=100),
+              C("traffic", "WAN traffic", ("wan_rx_bps", "Rx"), ("wan_tx_bps", "Tx"), ymin=0),
+              C("temp", "Temperature", ("router_temp_c", "Temperature")),
+              C("volt", "Supply voltage", ("router_supply_v", "Supply voltage")),
               LOSS)),
     TypeSpec("westermo", "Westermo Viper", "WV", 30,
              ("ping_rtt_ms", "router_cpu_pct", "router_temp_c"),
@@ -332,16 +353,24 @@ TYPES: dict[str, TypeSpec] = {t.key: t for t in [
               LOSS),
              load_w=8),
     TypeSpec("celona_ap", "Celona AP", "CEL", 30,
-             ("ping_rtt_ms", "celona_ues"),
-             (RTT,
-              C("ues", "Connected devices", ("celona_ues", "Devices"), primary=True, ymin=0),
+             ("celona_ap_state", "celona_ues", "ping_rtt_ms"),
+             (C("ues", "Connected devices", ("celona_ues", "Devices"), primary=True, ymin=0),
+              C("radios", "Radios down (Celona Orchestrator)", ("celona_radios_down", "Down"), ymin=0),
+              RTT,
               LOSS),
              load_w=25),
     TypeSpec("celona_edge", "Celona Edge", "EDGE", 30,
-             ("ping_rtt_ms", "celona_aps_up"),
-             (RTT,
-              C("aps", "APs up", ("celona_aps_up", "APs up"), primary=True, ymin=0),
+             ("celona_edge_state", "celona_aps_up", "ping_rtt_ms"),
+             (C("aps", "APs up", ("celona_aps_up", "APs up"), ("celona_aps", "All"), primary=True, ymin=0),
+              C("cpu", "CPU and memory (Celona Orchestrator)", ("celona_cpu_pct", "CPU"), ("celona_mem_pct", "Memory"),
+                ymin=0, ymax=100),
+              RTT,
               LOSS)),
+    TypeSpec("celona_cloud", "Celona Orchestrator", "CSO", 60,         # 1.4.0: the cloud API every Celona card reads
+             ("celona_aps_up", "tcp_ms"),
+             (C("aps", "Celona APs up", ("celona_aps_up", "Up"), ("celona_aps", "All"), primary=True, ymin=0),
+              C("tcp", "API connect time (port 443)", ("tcp_ms", "Connect"), ymin=0)),
+             ping=False),
     TypeSpec("mobius_server", "Mobius Server", "MOB", 10,
              ("mobius_clients", "mobius_assets", "host_cpu_pct"),
              (C("clients", "Connected clients", ("mobius_clients", "Clients"), primary=True, ymin=0),
@@ -387,7 +416,7 @@ TYPES: dict[str, TypeSpec] = {t.key: t for t in [
 
 # Path view: which component types count as each hop of a vehicle's chain.
 VEHICLE_RADIO_TYPES = ("rajant", "cell_modem")
-VEHICLE_ROUTER_TYPES = ("mikrotik", "westermo")
+VEHICLE_ROUTER_TYPES = ("mikrotik", "westermo", "vehicle_router")
 ACCESS_TYPES = {"rajant": ("rajant",), "celona": ("celona_ap", "celona_edge")}
 # 1.3.0: a vehicle's network - set on its page (admin), or devices.xlsx's Access column. Rajant / Celona: the site's
 # own mesh / LTE nodes; Starlink / cell: the vehicle's own dish or modem (else its IP's ping) is the link.

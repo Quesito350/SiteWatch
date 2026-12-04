@@ -32,6 +32,10 @@ TYPE_DEFAULTS = {
     "tachyon": {"snmp_version": "2c", "snmp_community_ref": "TACHYON_SNMP_RO"},
     "switch": {"snmp_version": "2c", "snmp_community_ref": "SWITCH_SNMP_RO"},
 }
+# 1.4.0: vehicle routers - the read-only SNMPv3 user the Router Config Tool (3.28.0) puts on them
+_ROUTER_SNMP = {"snmp_version": "3", "snmp_user_ref": "VEHICLE_ROUTER_SNMP_USER",
+                "snmp_auth_ref": "VEHICLE_ROUTER_SNMP_AUTH", "snmp_priv_ref": "VEHICLE_ROUTER_SNMP_PRIV"}
+TYPE_DEFAULTS.update({t: dict(_ROUTER_SNMP) for t in ("vehicle_router", "mikrotik", "westermo")})
 # cell modems: by how the model is read (drivers/cellular.py)
 CELL_DEFAULTS = {
     "snmp": {"snmp_version": "2c", "snmp_community_ref": "CELL_SNMP_RO"},
@@ -153,6 +157,10 @@ def build_inventory(sheet: Sheet, site: str, name: str | None = None, timezone: 
     if mobius_map:
         mobius["map"] = mobius_map
     netmaker = (meta.get("Netmaker URL") or "").strip().rstrip("/")
+    celona = (meta.get("Celona customer ID") or "").strip()       # 1.4.0
+    if celona and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", celona):
+        report.append(f"! Sites sheet: Celona customer ID '{celona}' is not an ID - left out")
+        celona = ""
     subnets = [n.strip() for n in (meta.get("Subnets") or "").replace(";", ",").split(",") if n.strip()]
     if netmaker and not re.match(r"^https?://[^\s/]+", netmaker):
         report.append(f"! Sites sheet: Netmaker URL '{netmaker}' does not start with https:// - left out")
@@ -256,12 +264,18 @@ def build_inventory(sheet: Sheet, site: str, name: str | None = None, timezone: 
                                        "components": [{"id": unique("netmaker-api"), "type": "netmaker",
                                                        "name": "Netmaker API", "host": host,
                                                        "checks": [f"tcp:{port}"]}]})
+    if celona:                                     # 1.4.0: the Orchestrator; its APs and Edge nodes come by themselves
+        tabs["control_room"].append({"id": unique("celona"), "name": "Celona", "kind": "server",
+                                     "components": [{"id": unique("celona-orchestrator"), "type": "celona_cloud",
+                                                     "name": "Celona Orchestrator", "host": "cso.celona.io",
+                                                     "checks": ["tcp:443"]}]})
     data = {
         "site": {"id": slug(site), "name": name or meta.get("Name") or site.title(),
                  "timezone": timezone or meta.get("Time zone") or DEFAULT_TZ, "lat": lat, "lon": lon},
         "defaults": {"backhaul": backhaul, "types": TYPE_DEFAULTS},
         **({"mobius": mobius} if mobius else {}),
         **({"netmaker": {"url": netmaker, "token_ref": "NETMAKER_TOKEN"}} if netmaker else {}),
+        **({"celona": {"customer_id": celona, "key_ref": "CELONA_API_KEY"}} if celona else {}),
         **({"discovery": {"ranges": subnets}} if subnets else {}),
         "control_room": tabs["control_room"], "infrastructure": tabs["infrastructure"], "vehicles": tabs["vehicles"],
     }

@@ -100,7 +100,7 @@ def test_which_vehicles_become_vehicles_of_their_own(tmp_path):
     assert set(inv.groups) == {"roller", "truck-a", "mobius-dozer9"}                 # not SIM_X, Excavator_9, Old
     auto = inv.groups["mobius-dozer9"]
     assert auto.mobius_asset == "Dozer9" and auto.model == "D71" and inv.group_tab["mobius-dozer9"] == "vehicles"
-    assert {c.type: c.host for c in auto.components} == {"vcu": None, "gnss": None, "host": "10.200.4.50"}
+    assert {c.type: c.host for c in auto.components} == {"vcu": None, "gnss": None, "vehicle_router": "10.200.4.50"}   # 1.4.0: its IP is its router
     assert inv.comps["mobius-dozer9-ip"].mac == "02:00:00:00:00:09"
     roller = inv.groups["roller"]                                                   # by IP: the same machine
     assert roller.mobius_asset == "Roller7" and {c.type for c in roller.components} == {"rajant", "vcu", "gnss"}

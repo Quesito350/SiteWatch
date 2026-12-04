@@ -30,6 +30,7 @@ import re
 import time
 from pathlib import Path
 
+from .catalog import VEHICLE_ROUTER_TYPES
 from .drivers.mobius import simulated
 from .state import StateFile
 
@@ -155,8 +156,10 @@ class MobiusVehicles:
                 for typ, nm in (("vcu", "VCU"), ("gnss", "GNSS")):
                     if typ not in types:
                         out.append(self._entry(group, f"{gid}-{typ}", typ, nm))
-                if ip and ip not in hosts and not ip.startswith("127."):
-                    out.append(self._entry(group, f"{gid}-mobius-ip", "host", "Vehicle IP", host=ip, optional=True))
+                if ip and ip not in hosts and not ip.startswith("127."):     # 1.4.0: its router, unless it has one
+                    router = not types & set(VEHICLE_ROUTER_TYPES)
+                    out.append(self._entry(group, f"{gid}-mobius-ip", "vehicle_router" if router else "host",
+                                           "Router" if router else "Vehicle IP", host=ip, optional=True))
                 if any(group.get(k) for k in ("mobius_asset", "allstop", "estop_base")):   # even with nothing to add
                     out.append({"key": f"mobius:{name}:link", "tab": "vehicles", "group": group, "component": None})
                 said = f"linked:{gid}"
@@ -182,7 +185,8 @@ class MobiusVehicles:
             out.append(self._entry(group, f"{gid}-vcu", "vcu", "VCU"))
             out.append(self._entry(group, f"{gid}-gnss", "gnss", "GNSS"))
             if ip and not ip.startswith("127."):
-                out.append(self._entry(group, f"{gid}-ip", "host", "Vehicle IP", host=ip, mac=e.get("mac"), optional=True))
+                out.append(self._entry(group, f"{gid}-ip", "vehicle_router", "Router", host=ip, mac=e.get("mac"),
+                                       optional=True))                  # 1.4.0: the vehicle's IP is its router
             out += safety
             if self.told.get(name) != "auto":
                 lines.append(f"Added from Mobius: {name}" + (f" ({what})" if what else ""))

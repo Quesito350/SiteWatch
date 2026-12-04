@@ -103,7 +103,8 @@ def merge_added(raw: dict, entries: list[dict]) -> tuple[dict, list[dict], list[
 
 
 GROUP_FIELDS = ("mobius_asset", "model",       # what an entry may give a group (vehicles from Mobius, 0.9.7)
-                "allstop", "estop_base")        # 1.3.0: from the VCU's settings in Mobius
+                "allstop", "estop_base",        # 1.3.0: from the VCU's settings in Mobius
+                "lat", "lon")                   # 1.4.0: a Celona AP's place on the Orchestrator's map
 
 
 def _fill_group(raw: dict, e: dict) -> None:
@@ -242,11 +243,12 @@ def _settings(data_dir) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=None):
+def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=None, celona=None):
     """(inventory, the addresses the files gave each device, changes) - live mode's inventory. Added devices
     the inventory has itself now and followed addresses it overrides are dropped from their files; `changes`
     says which, for the Events list. `added`: the Discovery's own added.json (so it never writes them back).
-    `mobius`: the vehicles straight from Mobius (mobius_vehicles.MobiusVehicles, 0.9.7)."""
+    `mobius`: the vehicles straight from Mobius (mobius_vehicles.MobiusVehicles, 0.9.7). `celona`: the APs and Edge
+    nodes straight from the Celona Orchestrator (celona_cells.CelonaCells, 1.4.0)."""
     added = added or _state(data_dir, "added.json", {"entries": []})
     entries = added.get("entries") or []
     site = load_raw(path)
@@ -260,6 +262,10 @@ def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=N
         added.update(entries=kept)
     if mobius is not None:
         more, lines = mobius.entries(raw)
+        raw, _kept, _gone = merge_added(raw, more)
+        changes = changes + lines
+    if celona is not None:
+        more, lines = celona.entries(raw)
         raw, _kept, _gone = merge_added(raw, more)
         changes = changes + lines
     raw = apply_networks(raw, _settings(data_dir).get("vehicle_network") or {})                       # 1.3.0
@@ -494,7 +500,8 @@ class Discovery:
         entries.append({"key": key, "tab": tab, "group": group, "component": comp, "ts": time.time(), "by": who})
         self.added.update(entries=entries)
         new_inv, base_hosts, changes = load_site_inventory(self.rt.settings.inventory, self.rt.settings.data_dir,
-                                                           added=self.added, mobius=self.rt.mobius_vehicles)
+                                                           added=self.added, mobius=self.rt.mobius_vehicles,
+                                                           celona=self.rt.celona_cells)
         if cid not in new_inv.comps:
             self.added.update(entries=[e for e in self.added.get("entries") or []
                                        if (e.get("component") or {}).get("id") != cid])
@@ -565,7 +572,8 @@ class Discovery:
 
     def _reload(self) -> None:
         new_inv, base_hosts, changes = load_site_inventory(self.rt.settings.inventory, self.rt.settings.data_dir,
-                                                           added=self.added, mobius=self.rt.mobius_vehicles)
+                                                           added=self.added, mobius=self.rt.mobius_vehicles,
+                                                           celona=self.rt.celona_cells)
         for text in changes:
             self.rt.events.add_system_event(time.time(), "discovery", text)
         self.rt.swap_inventory(new_inv, base_hosts)

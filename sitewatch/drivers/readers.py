@@ -1,11 +1,12 @@
 """Device readers: the part of a live poll that asks the device itself for its values.
 
     rajant, tachyon, switch   SNMP (v3 for Rajant, v2c community for Tachyon and the switches)
+    vehicle_router, mikrotik, westermo   SNMPv3 (1.4.0; the Router Config Tool 3.28.0's read-only user)
     cell_modem                by model (cellular.py): SNMP for Sierra ALEOS / MikroTik / OpenWrt,
                               ALMS (alms.py) for the Sierra XR80 / XR90
     starlink                  the dish's status API through the router's NAT (starlink.py)
     netmaker                  the gateway's node counts (netmaker.py)
-    victron_cerbo             Modbus TCP (Victron register list)
+    victron_cerbo             Modbus TCP (Victron register list); 1.4.0: its solar chargers found by themselves
     influxdb                  the newest write time in the Mobius InfluxDB (influx_write_age_s)
     mobius_server             its communicating vehicles and connected clients, from the Mobius InfluxDB
 
@@ -16,7 +17,9 @@ missing is "not set up": it is skipped, the device is still pinged.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import logging
 import re
 import time
 from urllib.parse import urlsplit
@@ -30,8 +33,14 @@ from .mobius_map import as_number, map_tables, mobius_map
 from .modbus import ModbusClient, ModbusError
 from .snmp import SnmpClient, SnmpError
 
-SNMP_TYPES = ("rajant", "tachyon", "switch")
+log = logging.getLogger("sitewatch.drivers")
+
+SNMP_TYPES = ("rajant", "tachyon", "switch", "vehicle_router", "mikrotik", "westermo")
+ROUTER_TYPES = ("vehicle_router", "mikrotik", "westermo")
+NO_SNMP_YET = ("SNMP not answering - configured before Router Config Tool 3.28.0? (it needs SNMP on, the SiteWatch "
+               "SNMPv3 user and UDP 161 allowed from this server)")
 READ_EVERY_S = 30.0
+SWEEP_AGAIN_S = 3600.0          # 1.4.0: a Cerbo with no solar charger found is asked again every hour
 AGE_LONG_EVERY_S = 600.0
 LINK_RSSI: dict[str, dict[str, tuple[float, float]]] = {}    # Tachyon link -> {comp id: (time, rssi)}
 REFUSED = ("no access", "authorization error", "no such name")     # snmp.ERROR_STATUS texts: the agent said no
@@ -123,6 +132,8 @@ class SnmpReader:
             if self._client:                                   # a fresh discovery next time
                 self._client.close()
                 self._client = None
+            if self.comp.type in ROUTER_TYPES and "no SNMP answer" in str(e):
+                raise NothingToRead(NO_SNMP_YET) from None     # 1.4.0: routers not set up yet stay quiet
             raise ReadError(f"{e}{self.hint(str(e))}") from None
         if self.comp.type == "tachyon" and self.comp.link:
             metrics.extend(self._remote(metrics, now))
@@ -169,16 +180,60 @@ class ModbusReader:
         self.port = int(ex.get("modbus_port") or 502)
         mu = ex.get("mppt_unit")
         self.mppt_unit = int(mu) if str(mu or "").strip().isdigit() else None
+        self.chargers: list[int] | None = None      # 1.4.0: found by the sweep (None = not looked yet)
+        self.swept_at = -1e18
+        self.sweep_note: str | None = None
+        self._sweep: asyncio.Task | None = None
 
     def missing(self) -> list[str]:
         return []
 
-    async def read(self, now: float) -> tuple[list[Metric], dict]:
+    @property
+    def host(self) -> str:
+        return self.comp.host.split(":")[0]
+
+    def _look(self, now: float) -> None:
+        """1.4.0: no unit in devices.xlsx - look for the solar chargers on their own connection, beside the reads
+        (a whole sweep takes seconds; the reads go on meanwhile). Again every hour while none is found."""
+        if self.mppt_unit or self.chargers or (self._sweep and not self._sweep.done()):
+            return
+        if now - self.swept_at < SWEEP_AGAIN_S:
+            return
+        self.swept_at = now
+        self._sweep = asyncio.get_running_loop().create_task(self._find())
+
+    async def _find(self) -> None:
         try:
-            async with ModbusClient(self.comp.host.split(":")[0], self.port) as m:
-                return await victron.read(m, self.mppt_unit)
+            async with ModbusClient(self.host, self.port) as m:
+                self.chargers = await victron.find_chargers(m)
+            self.sweep_note = None
+        except ModbusError as e:
+            self.sweep_note = f"Not looked for yet ({e}) - tried again in an hour"
+        except Exception:  # noqa: BLE001 - never stops the Cerbo's own reads
+            log.exception("solar charger sweep failed on %s", self.comp.id)
+            self.sweep_note = "Not looked for yet (an error) - tried again in an hour"
+
+    def charger_text(self) -> str:
+        if self.mppt_unit:
+            return f"Modbus unit {self.mppt_unit} (devices.xlsx)"
+        if self.chargers:
+            return f"Modbus unit{'s' if len(self.chargers) > 1 else ''} {', '.join(map(str, self.chargers))} (found by itself)"
+        if self._sweep and not self._sweep.done():
+            return "Looking for it on Modbus..."
+        if self.sweep_note:
+            return self.sweep_note
+        return "None answered on Modbus - asked again every hour" if self.chargers == [] else "Not looked for yet"
+
+    async def read(self, now: float) -> tuple[list[Metric], dict]:
+        self._look(now)
+        units = [self.mppt_unit] if self.mppt_unit else list(self.chargers or [])
+        try:
+            async with ModbusClient(self.host, self.port) as m:
+                metrics, info = await victron.read(m, units)
         except ModbusError as e:
             raise ReadError(str(e)) from None
+        info["solar_charger"] = self.charger_text()
+        return metrics, info
 
 
 class _MobiusDb:
@@ -367,6 +422,10 @@ def reader_for(comp, inv):
     if comp.type == "starlink" and (comp.target or comp.host):
         from .starlink import StarlinkReader
         return StarlinkReader(comp)
+    if comp.type in ("celona_ap", "celona_edge", "celona_cloud") and inv.data.celona.customer_id:   # 1.4.0
+        from .celona import CelonaCloudReader, CelonaReader, api_for
+        api = api_for(inv.data.celona)
+        return (CelonaCloudReader if comp.type == "celona_cloud" else CelonaReader)(comp, api)
     if not comp.host:
         return None
     if comp.type == "allstop":                         # 1.1.0: the All-Stop broker's EMQX API

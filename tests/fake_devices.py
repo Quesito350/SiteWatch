@@ -150,6 +150,7 @@ class FakeModbus:
         self.registers = registers
         self.server = None
         self.port = 0
+        self.asked: list[tuple[int, int]] = []      # 1.4.0: every (unit, address) asked, in order
 
     async def start(self, host: str = "127.0.0.1", port: int = 0):
         self.server = await asyncio.start_server(self._client, host, port)
@@ -167,6 +168,7 @@ class FakeModbus:
                 tid, _p, length, unit = struct.unpack(">HHHB", head)
                 body = await r.readexactly(length - 1)
                 fn, addr, count = struct.unpack(">BHH", body[:5])
+                self.asked.append((unit, addr))
                 regs = [self.registers.get((unit, a)) for a in range(addr, addr + count)]
                 if fn != 3 or any(v is None for v in regs):
                     pdu = bytes([0x80 | fn, 2])

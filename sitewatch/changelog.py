@@ -7,6 +7,30 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.4.0", "2026-12-04", [
+        "Solar charger found by itself: a Cerbo GX with no Modbus unit in devices.xlsx is asked once which units have "
+        "a solar charger (a few seconds, one value each), and from then on its charge state and daily solar yield "
+        "are read - one Events line says which unit. Two or more chargers: the yield is their sum and the Cerbo's "
+        "page lists each one's state. If none answers it asks again every hour and the page says so; a unit typed "
+        "in devices.xlsx still wins. A Cerbo whose Modbus TCP is off (Settings → Services → Modbus TCP) still reads "
+        "nothing at all - turn it on there.",
+        "The vehicle's router: the address SiteWatch pings for a Mobius vehicle is now its Router (the same history), "
+        "shown in the path between the radio and the VCU and on the card. Read over SNMPv3 (the same user on every "
+        "vehicle, VEHICLE_ROUTER_SNMP_USER / _AUTH / _PRIV in secrets.env): make and model (e.g. MikroTik "
+        "RB941-2nD · RouterOS 7), CPU, memory, uptime, WAN traffic, and temperature / supply voltage where the "
+        "board has them. A router without SNMP yet stays pinged as before and its page says why - never a "
+        "Warning. Routers get SNMP with Router Config Tool 3.28.0.",
+        "Celona cells on the Map: with the Celona customer ID on the Sites sheet and an Orchestrator API key in "
+        "secrets.env (CELONA_API_KEY), every Celona AP gets a card and a Map pin at its position in the Orchestrator "
+        "(Map → Layers → Celona cells), added by itself with one Events line; an AP devices.xlsx already has (same "
+        "serial or address) is linked instead and its card gets the pin. An AP that is Down is Critical; a radio "
+        "down, a SAS grant that isn't authorized or PTP not synced is a Warning. Its page shows the connected "
+        "devices, both radios, software and uptime. The Celona Edge gets a Control Room card (up, CPU, memory) and "
+        "the Celona Orchestrator a card of its own; when the Orchestrator can't be reached the APs are Unknown, "
+        "never Offline. Only the AP and Edge lists are read - never the connected phones' SIM numbers.",
+        "A page left open (a wall screen) now shows a card the server adds by itself - a Mobius vehicle, a Celona AP, "
+        "a device added from the scan - within seconds, without a reload.",
+    ]),
     ("1.3.0", "2026-12-04", [
         "VCU settings check: SiteWatch reads each VCU's subsystem ID and DKS from Mobius and flags a subsystem ID or a "
         "DKS used by two vehicles' VCUs, and a vehicle name reported by two VCUs. The VCU turns Warning with the other "

@@ -65,6 +65,9 @@ class DevicePoller(ReachPoller):
                 self.cached = None
                 if read.quiet:                 # 1.2.0: nothing to read there - a note, not a failed read
                     info["reader"] = str(read)
+                    if not (self.ping_host or self.ports):    # 1.4.0: read only from a cloud that is not reached
+                        return CompResult(base.comp_id, base.ts, True, [Metric("cloud_ok", 0.0, {"via": self.reader.via})],
+                                          info)                # (Celona): Unknown, never Offline
                     return CompResult(base.comp_id, base.ts, base.reachable, metrics, info, base.error)
                 info["read_error"] = str(read)
                 if not (self.ping_host or self.ports):    # read from a cloud (ALMS): the reader is all there is

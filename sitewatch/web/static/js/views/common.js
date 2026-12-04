@@ -10,7 +10,7 @@ import { statusStrip } from "../widgets/small.js";
 
 export const TAB_TITLE = { vehicles: "Vehicles", control: "Control Room", infrastructure: "Infrastructure" };
 const RADIO = ["rajant", "cell_modem"];
-const ROUTER = ["mikrotik", "westermo"];
+const ROUTER = ["mikrotik", "westermo", "vehicle_router"];
 
 // 1.3.0: a vehicle's network (catalog.NETWORKS) - set on its page by an admin or in devices.xlsx (Access), else the
 // device that is the link; null = not set (no longer "Rajant mesh" for a vehicle with no Rajant, e.g. on Starlink).

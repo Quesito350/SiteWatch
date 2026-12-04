@@ -110,6 +110,14 @@ class Pipeline:
         for gid in sorted(set(before) - set(now_on)):
             self.events.add_system_event(ts, "allstop", f"All-Stop: {before[gid].get('name') or gid} dropped off", 3)
 
+    def _charger_event(self, c, before, now, ts: float) -> None:
+        if self.events is None or not isinstance(now, str) or "found by itself" not in now or now == before:
+            return
+        g = self.inv.groups.get(self.inv.comp_group.get(c.id, ""))
+        where = f"{g.name} · {c.label}" if g else c.label
+        self.events.add_system_event(ts, "discovery", f"{where}: solar charger found on {now.split(' (')[0]} - "
+                                                      "its charge state and daily yield are read from now on")
+
     # ------------------------------------------------------------------
     def ingest(self, results: list[CompResult], now: float | None = None, fast: bool = False) -> None:
         now = self.clock() if now is None else now
@@ -135,6 +143,8 @@ class Pipeline:
                     new, old = r.info.get(key), st.info.get(key)
                     if new not in (None, "") and old not in (None, "") and new != old:
                         info_changes.append((r.ts, r.comp_id, key, str(old), str(new)))
+                if c.type == "victron_cerbo":       # 1.4.0: a solar charger found by itself is an Events line
+                    self._charger_event(c, st.info.get("solar_charger"), r.info.get("solar_charger"), r.ts)
                 if c.type == "allstop" and isinstance(r.info.get("allstop_vehicles"), dict):   # 1.1.0: on / off All-Stop
                     self._allstop_events(c, st.info.get("allstop_vehicles"), r.info["allstop_vehicles"], r.ts)
                 st.info.update(r.info)

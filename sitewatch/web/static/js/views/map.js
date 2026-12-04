@@ -37,10 +37,11 @@ const GLYPH = {
   cow: "M1 5.5h8.6V11H1zM9.6 7.4h2.9L14.6 9.6V11h-5zM4 13.3a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6zM11.6 13.3a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6z",
   core: "M3 2.6h10v4.6H3zM3 8.8h10v4.6H3z",
   vehicle: "M8 1.8l4.6 12.2L8 11.2 3.4 14z",
+  cell: "M7.2 6.4h1.6V14H7.2zM8 3.6a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM4.3 2.6l1 .9a3.6 3.6 0 000 4.6l-1 .9a5 5 0 010-6.4zM11.7 2.6a5 5 0 010 6.4l-1-.9a3.6 3.6 0 000-4.6z",
   other: "M8 3a5 5 0 110 10A5 5 0 018 3z",
 };
 const KIND_TEXT = { trailer: "Trailer", tower: "Tower", building: "Building", repeater: "Repeater", cow: "COW",
-  core: "Network core", server: "Server", client: "Desk", vehicle: "Vehicle" };
+  core: "Network core", server: "Server", client: "Desk", vehicle: "Vehicle", cell: "Celona cell" };
 const FOREIGN_MAX_AGE_S = 7 * 86400;     // a Mobius vehicle not in the inventory: on the map while this fresh
 const FLEET_EVERY_MS = 3000;             // unless the server says otherwise (every_s)
 const GLIDE_MAX_M = 200;                 // a longer jump (GPS back after a gap) moves at once
@@ -56,7 +57,7 @@ function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private wi
 // the layers this viewer switched off (0.9.6); "Hide them" before 0.9.6 was the parked layer
 const LAYERS_KEY = "sw_map_layers";
 const PLACE_TEXT = { trailer: "Trailers", tower: "Towers", building: "Buildings", repeater: "Repeaters", cow: "COW",
-  core: "Network core", server: "Servers", client: "Desks", other: "Other places" };
+  core: "Network core", server: "Servers", client: "Desks", cell: "Celona cells", other: "Other places" };
 const placeLayer = (g) => `place:${PLACE_TEXT[g.kind] ? g.kind : "other"}`;
 
 const DEFAULT_OFF = new Set(["simulated"]);           // layers that are off until switched on

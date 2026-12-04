@@ -250,8 +250,9 @@ function powerPanel(gx) {
     top.append(h("div", { class: "fig" }, h("div", { class: "k", text: label }), v));
   }
   const charts = chartsSection([{ comp: gx.id, label: gx.name }], { primary: false, title: "Solar and battery charts" });
+  const why = h("p", { class: "muted small hidden" });            // 1.4.0: why the charger values are empty
   const el = h("section", { class: "section" }, h("h2", {}, "Solar and battery", h("span", { class: "hint", text: `${gx.name} · Victron` })),
-    h("div", { class: "panel", style: "margin-bottom:12px" }, top), charts.el);
+    h("div", { class: "panel", style: "margin-bottom:12px" }, top, why), charts.el);
   return {
     el,
     update() {
@@ -262,6 +263,10 @@ function powerPanel(gx) {
         setText(v, m[k] == null ? "–" : fmtValue(k, m[k]));
         v.style.color = metricLevel(k, m[k]) === "critical" ? "var(--s-critical)" : "";
       }
+      const i = node(gx.id).i || {};
+      const none = m.power_mppt_state == null && m.power_batt_v != null;
+      setText(why, none ? `Charger and solar today: ${i.mppt_error || `solar charger - ${i.solar_charger || "not looked for yet"}`}` : "");
+      why.classList.toggle("hidden", !none);
     },
     start: charts.start,
     destroy: charts.destroy,
@@ -283,12 +288,14 @@ export function componentView(root, cid, nav) {
       const addr = n.i?.address || c.host;
       const partner = c.partner ? store.comps[c.partner] : null;
       const f = [["Type", typeSpec(c.type).label], ["Model", c.model],
-        ["Address", addr ? `${addr} (${c.address === "dhcp" ? "DHCP" : "static"})` : (c.source === "mobius" ? null : "none yet")],
+        ["Address", addr ? `${addr} (${c.address === "dhcp" ? "DHCP" : "static"})` : n.i?.celona_ip
+          ? `${n.i.celona_ip} (from the Celona Orchestrator - not pinged)` : (c.source === "mobius" ? null : "none yet")],
         ["Serial", c.serial], ["MAC", c.mac],
         ["Link", c.link ? `${c.link}, ${c.role || "?"} end${partner ? ` - far end ${store.groups[partner.group].name} · ${partner.name}` : ""}` : null],
         ["Install signal", c.install_rssi != null ? `${c.install_rssi} dBm` : null], ["Switch port", c.port],
-        ["Data from", c.source === "mobius" ? "Mobius InfluxDB" : "the device"], ["Notes", c.notes]];
-      const skip = new Set(["address", "link", "role"]);
+        ["Data from", c.source === "mobius" ? "Mobius InfluxDB" : n.i?.celona_serial
+          ? (c.host ? "ping, and the Celona Orchestrator" : "the Celona Orchestrator") : "the device"], ["Notes", c.notes]];
+      const skip = new Set(["address", "link", "role", "celona_ip"]);
       for (const [k, v] of Object.entries(n.i || {})) if (!skip.has(k) && v !== "" && v != null) f.push([k.replace(/_/g, " "), v]);
       if (n.seen) f.push(["Last seen", fmtWhen(n.seen)]);
       if (n.err) f.push(["Last error", n.err]);

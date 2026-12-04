@@ -18,7 +18,7 @@ from ..catalog import TYPES
 from ..drivers.mobius_map import TEXT_VALUES, VCU_SETTINGS
 
 SITE_COLS = ["Site", "Name", "Time zone", "Lat", "Lon", "Mobius InfluxDB URL", "Mobius database", "Mobius vehicle tag",
-             "Netmaker URL", "Subnets", "Infrastructure subnet", "Notes"]
+             "Netmaker URL", "Celona customer ID", "Subnets", "Infrastructure subnet", "Notes"]
 GROUP_COLS = ["Site", "Group", "Kind", "Mobius asset", "Netmaker host", "Access", "Expected online", "Has VAI",
               "Lat", "Lon", "Coverage m", "Antenna bearing", "Beam width", "Notes"]
 DEVICE_COLS = ["Site", "Group", "Type", "Name", "Model", "Serial", "MAC", "Address", "IP", "API address", "Link",
@@ -75,6 +75,10 @@ README = [
     "WireGuard (Netmaker): put the gateway's API address in Sites > Netmaker URL (e.g. https://api.example.com) and,",
     "  on each vehicle / location that has a tunnel, its host name as Netmaker shows it in Groups > Netmaker host.",
     "  The token goes only in the server's secrets.env (NETMAKER_TOKEN). probe-netmaker lists the host names.",
+    "Celona (1.4.0): put the customer ID in Sites > Celona customer ID and an API key from the Celona Orchestrator",
+    "  (a Restricted observer user's) in the server's secrets.env as CELONA_API_KEY; the server needs",
+    "  https://cso.celona.io. Every AP gets a card and a Map pin by itself (its position from the Orchestrator's map);",
+    "  an AP row of your own (Type celona_ap) is matched by its Serial or IP. The Edge joins the Celona card.",
     "Starlink: a Devices row with Type starlink in the group it serves, and API address = the router's address and",
     "  the NAT port that leads to the dish's 192.168.100.1:9201 (e.g. 10.200.3.1:9201).",
     "Cell modems: Type cell_modem; the Model picks how it is read - RV55 / RV50 / MP70 (Sierra, SNMP), XR80 / XR90",
