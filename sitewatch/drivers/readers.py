@@ -41,6 +41,7 @@ NO_SNMP_YET = ("SNMP not answering - configured before Router Config Tool 3.28.0
                "SNMPv3 user and UDP 161 allowed from this server)")
 READ_EVERY_S = 30.0
 SWEEP_AGAIN_S = 3600.0          # 1.4.0: a Cerbo with no solar charger found is asked again every hour
+SWEEP_RETRY_S = 120.0           # 1.4.1: a sweep Modbus broke off: again after 2 min, doubling up to the hour
 AGE_LONG_EVERY_S = 600.0
 LINK_RSSI: dict[str, dict[str, tuple[float, float]]] = {}    # Tachyon link -> {comp id: (time, rssi)}
 REFUSED = ("no access", "authorization error", "no such name")     # snmp.ERROR_STATUS texts: the agent said no
@@ -170,6 +171,10 @@ class SnmpReader:
         return [Metric("tachyon_remote_rssi_dbm", other[0])] if other else []
 
 
+def _wait_text(s: float) -> str:
+    return "an hour" if s >= 3600 else f"{round(s / 60)} minutes"
+
+
 class ModbusReader:
     via = "modbus"
     label = "Modbus TCP"
@@ -182,6 +187,8 @@ class ModbusReader:
         self.mppt_unit = int(mu) if str(mu or "").strip().isdigit() else None
         self.chargers: list[int] | None = None      # 1.4.0: found by the sweep (None = not looked yet)
         self.swept_at = -1e18
+        self.wait_s = SWEEP_AGAIN_S                 # 1.4.1: until the next sweep (shorter after a broken-off one)
+        self.retry_s = SWEEP_RETRY_S
         self.sweep_note: str | None = None
         self._sweep: asyncio.Task | None = None
 
@@ -194,10 +201,13 @@ class ModbusReader:
 
     def _look(self, now: float) -> None:
         """1.4.0: no unit in devices.xlsx - look for the solar chargers on their own connection, beside the reads
-        (a whole sweep takes seconds; the reads go on meanwhile). Again every hour while none is found."""
+        (a whole sweep takes seconds; the reads go on meanwhile). Again every hour while none is found.
+        1.4.1: only after a read worked - a Cerbo with Modbus TCP off is not swept, so its chargers are looked for
+        as soon as Modbus is switched on (in 1.4.0 the sweep had failed on the refusal and waited an hour); a sweep
+        Modbus broke off is tried again after 2 minutes, doubling up to the hour."""
         if self.mppt_unit or self.chargers or (self._sweep and not self._sweep.done()):
             return
-        if now - self.swept_at < SWEEP_AGAIN_S:
+        if now - self.swept_at < self.wait_s:
             return
         self.swept_at = now
         self._sweep = asyncio.get_running_loop().create_task(self._find())
@@ -206,11 +216,13 @@ class ModbusReader:
         try:
             async with ModbusClient(self.host, self.port) as m:
                 self.chargers = await victron.find_chargers(m)
-            self.sweep_note = None
+            self.sweep_note, self.wait_s, self.retry_s = None, SWEEP_AGAIN_S, SWEEP_RETRY_S
         except ModbusError as e:
-            self.sweep_note = f"Not looked for yet ({e}) - tried again in an hour"
+            self.wait_s, self.retry_s = self.retry_s, min(self.retry_s * 2, SWEEP_AGAIN_S)
+            self.sweep_note = f"Not looked for yet ({e}) - tried again in {_wait_text(self.wait_s)}"
         except Exception:  # noqa: BLE001 - never stops the Cerbo's own reads
             log.exception("solar charger sweep failed on %s", self.comp.id)
+            self.wait_s = SWEEP_AGAIN_S
             self.sweep_note = "Not looked for yet (an error) - tried again in an hour"
 
     def charger_text(self) -> str:
@@ -225,13 +237,13 @@ class ModbusReader:
         return "None answered on Modbus - asked again every hour" if self.chargers == [] else "Not looked for yet"
 
     async def read(self, now: float) -> tuple[list[Metric], dict]:
-        self._look(now)
         units = [self.mppt_unit] if self.mppt_unit else list(self.chargers or [])
         try:
             async with ModbusClient(self.host, self.port) as m:
                 metrics, info = await victron.read(m, units)
         except ModbusError as e:
             raise ReadError(str(e)) from None
+        self._look(now)                              # 1.4.1: after a read that worked
         info["solar_charger"] = self.charger_text()
         return metrics, info
 

@@ -7,6 +7,11 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.4.1", "2026-12-11", [
+        "A Cerbo GX whose Modbus TCP was just switched on finds its solar charger within a minute; in 1.4.0 its "
+        "charge state and daily yield could wait up to an hour (it had looked while Modbus was still off). A search "
+        "the connection breaks off is tried again after 2 minutes, then 4, 8 ... up to every hour.",
+    ]),
     ("1.4.0", "2026-12-04", [
         "Solar charger found by itself: a Cerbo GX with no Modbus unit in devices.xlsx is asked once which units have "
         "a solar charger (a few seconds, one value each), and from then on its charge state and daily solar yield "
