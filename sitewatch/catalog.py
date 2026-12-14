@@ -101,6 +101,8 @@ METRICS: dict[str, MetricSpec] = {
                                     6: "Storage", 7: "Equalize", 11: "Other (Hub-1)", 245: "Wake-up",
                                     252: "External control"}),        # Victron register 775
     "power_yield_today_kwh": MetricSpec("Solar yield today", "kWh", 2),
+    # 1.4.2: the battery reads more charging than solar and chargers can give (victron.load_metrics)
+    "power_batt_check": MetricSpec("Battery reading", "", 0, {0: "Adds up", 1: "Doesn't add up"}),
     # Starlink
     "starlink_state": MetricSpec("Dish state", "", 0, {1: "Connected", 0: "Searching"}),
     "starlink_pop_latency_ms": MetricSpec("PoP latency", "ms", 0),

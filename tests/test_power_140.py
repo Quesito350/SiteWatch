@@ -81,13 +81,14 @@ def test_none_found_says_so_and_looks_again_after_an_hour():
         quiet = await r.read(1030.0)
         n = len(srv.asked)
         await r.read(1000.0 + R.SWEEP_AGAIN_S - 1)
-        before_hour = len(srv.asked) - n
+        before_hour = srv.asked[n:]
         await r.read(1000.0 + R.SWEEP_AGAIN_S)
         await r._sweep
         return quiet, before_hour
     (quiet, before_hour), _srv = _run(SYSTEM, go)
     assert quiet[1]["solar_charger"] == "None answered on Modbus - asked again every hour"
-    assert before_hour == 4                                       # only the system registers until the hour is up
+    # only the system registers until the hour is up (1.4.2: 6 reads - 855 and 866 too)
+    assert len(before_hour) == 6 and {u for u, _a in before_hour} == {100}
 
 
 def test_found_is_one_events_line(mini_inv):

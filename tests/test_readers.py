@@ -123,8 +123,9 @@ def test_modbus_cerbo_values():
     (metrics, info), (plain, _) = asyncio.run(flow())
     m = {x.key: x.value for x in metrics}
     assert m == {"power_batt_v": 26.8, "power_batt_a": -5.2, "power_batt_w": -140.0, "power_soc_pct": 76.0,
-                 "power_pv_w": 320.0, "power_load_w": 185.0, "power_mppt_state": 3.0, "power_yield_today_kwh": 2.3}
-    assert "power_mppt_state" not in {x.key for x in plain} and info == {}
+                 "power_pv_w": 320.0, "power_load_w": 185.0, "power_mppt_state": 3.0, "power_yield_today_kwh": 2.3,
+                 "power_batt_check": 0.0}                                       # 1.4.2
+    assert "power_mppt_state" not in {x.key for x in plain} and info == {"load_from": "Cerbo"}
 
 
 GNSS = {"vehicle_gnss": {"fields": {"fix": "integer", "sats": "integer", "lat": "float", "lon": "float"},

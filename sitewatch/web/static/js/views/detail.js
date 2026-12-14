@@ -251,8 +251,9 @@ function powerPanel(gx) {
   }
   const charts = chartsSection([{ comp: gx.id, label: gx.name }], { primary: false, title: "Solar and battery charts" });
   const why = h("p", { class: "muted small hidden" });            // 1.4.0: why the charger values are empty
+  const loadWhy = h("p", { class: "muted small hidden" });        // 1.4.2: where the load comes from / why it is empty
   const el = h("section", { class: "section" }, h("h2", {}, "Solar and battery", h("span", { class: "hint", text: `${gx.name} · Victron` })),
-    h("div", { class: "panel", style: "margin-bottom:12px" }, top, why), charts.el);
+    h("div", { class: "panel", style: "margin-bottom:12px" }, top, why, loadWhy), charts.el);
   return {
     el,
     update() {
@@ -267,6 +268,10 @@ function powerPanel(gx) {
       const none = m.power_mppt_state == null && m.power_batt_v != null;
       setText(why, none ? `Charger and solar today: ${i.mppt_error || `solar charger - ${i.solar_charger || "not looked for yet"}`}` : "");
       why.classList.toggle("hidden", !none);
+      const lw = i.batt_check ? `Load not worked out - the battery reading doesn't add up: ${i.batt_check}`
+        : (i.load_from && i.load_from !== "Cerbo" ? `Load ${i.load_from}` : "");
+      setText(loadWhy, lw);
+      loadWhy.classList.toggle("hidden", !lw);
     },
     start: charts.start,
     destroy: charts.destroy,
@@ -295,7 +300,7 @@ export function componentView(root, cid, nav) {
         ["Install signal", c.install_rssi != null ? `${c.install_rssi} dBm` : null], ["Switch port", c.port],
         ["Data from", c.source === "mobius" ? "Mobius InfluxDB" : n.i?.celona_serial
           ? (c.host ? "ping, and the Celona Orchestrator" : "the Celona Orchestrator") : "the device"], ["Notes", c.notes]];
-      const skip = new Set(["address", "link", "role", "celona_ip"]);
+      const skip = new Set(["address", "link", "role", "celona_ip", "load_from", "batt_check"]);   // 1.4.2: the power panel says those
       for (const [k, v] of Object.entries(n.i || {})) if (!skip.has(k) && v !== "" && v != null) f.push([k.replace(/_/g, " "), v]);
       if (n.seen) f.push(["Last seen", fmtWhen(n.seen)]);
       if (n.err) f.push(["Last error", n.err]);

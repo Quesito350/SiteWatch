@@ -70,6 +70,10 @@ metrics:
   # Victron Cerbo GX - trailer battery and charger
   power_soc_pct:          {low_warn: 40, low_crit: 20}
   power_mppt_state:       {enum: {2: critical, "*": ok}}
+  # 1.4.2: the battery reads more charging than solar and chargers can give - its monitor is wrong (the charge level
+  # can't be trusted), or a charger the Cerbo can't see is charging it. Held 30 min so a short spike doesn't count;
+  # a site with such a charger turns it off per component: rules: {power_batt_check: {enum: {"*": ok}}}
+  power_batt_check:       {enum: {"1": warning, "*": ok}, for: 30m}
 
   # Starlink
   starlink_state:         {enum: {1: ok, "*": critical}}

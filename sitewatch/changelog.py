@@ -7,6 +7,14 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.4.2", "2026-12-14", [
+        "A Cerbo GX's Load is shown even when the Cerbo doesn't work it out itself: with its \"Has DC system\" "
+        "setting off it read 0 W. SiteWatch now works it out from the battery and the solar (as the Cerbo would) "
+        "and the page says so.",
+        "A battery reading that can't be right - the battery reads more charging than the solar and chargers give, "
+        "e.g. a battery monitor stuck at a charging value while the battery runs down - is a Warning after 30 "
+        "minutes, with the figures; no load is shown meanwhile. While it lasts, the charge level can't be trusted.",
+    ]),
     ("1.4.1", "2026-12-11", [
         "A Cerbo GX whose Modbus TCP was just switched on finds its solar charger within a minute; in 1.4.0 its "
         "charge state and daily yield could wait up to an hour (it had looked while Modbus was still off). A search "
