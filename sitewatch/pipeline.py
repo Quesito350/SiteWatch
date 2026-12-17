@@ -25,6 +25,7 @@ from .rules import RuleMemory, RuleSet
 WATCH_INFO = ("address", "firmware", "software")   # text facts whose changes become events
 READ_NOTES = ("read_error", "vendor_error", "reader")   # a reader's complaints: a good read without them clears them
 NOT_ITS_OWN = ("estop",)   # 1.3.0: in a vehicle's group but at the base (its E-Stop base): never its colour or "last seen"
+SERVER_ONLY = ("allstop_ids",)   # 1.5.0: the All-Stop broker's fingerprint - compared here, never sent to the browser
 
 
 @dataclass
@@ -52,7 +53,9 @@ class NodeState:
     def public(self) -> dict:
         d: dict[str, Any] = {"s": int(self.status), "r": self.reasons[:4], "since": self.since}
         if self.kind == "component":
-            d.update({"m": self.metrics, "i": self.info, "seen": self.last_seen, "poll": self.last_poll,
+            info = {k: v for k, v in self.info.items() if k not in SERVER_ONLY} if any(
+                k in self.info for k in SERVER_ONLY) else self.info
+            d.update({"m": self.metrics, "i": info, "seen": self.last_seen, "poll": self.last_poll,
                       "err": self.error, "sup": self.suppressed})
         else:
             d["counts"] = self.counts
@@ -84,6 +87,7 @@ class Pipeline:
         self.site_labels = {"site": inv.site.id}
         self.pending_points: list = []
         self.unchecked: dict[str, str] = {}      # live mode: comp id -> why no driver checks it yet
+        self.auto_broker = lambda cid: False     # 1.5.0: an All-Stop card made from the VCUs' settings (runtime sets it)
 
     def swap_inventory(self, inv: Inventory) -> None:
         """A bigger inventory while running (a device added from the discovery scan): new nodes start Unknown."""
@@ -100,6 +104,31 @@ class Pipeline:
             if c.depends_on:
                 self.dependents.setdefault(c.depends_on, set()).add(inv.comp_group[c.id])
         self.version += 1
+
+    def _allstop_main(self, cid: str, mine) -> str | None:
+        """1.5.0: another All-Stop card that reads the same server (drivers/allstop.py `same_server`) and comes first -
+        one added by hand before one made from the VCUs' settings, then by id. Its id: this card is a copy, whose
+        connect / drop Events that card logs."""
+        if not mine:
+            return None
+        from .drivers.allstop import same_server
+        rank = lambda x: (bool(self.auto_broker(x)), x)    # noqa: E731
+        best = None
+        for c in self.inv.comps.values():
+            if c.type != "allstop" or c.id == cid:
+                continue
+            st = self.state.get(c.id)
+            if st is not None and same_server(mine, st.info.get("allstop_ids")) and rank(c.id) < rank(cid) \
+                    and (best is None or rank(c.id) < rank(best)):
+                best = c.id
+        return best
+
+    def _same_as_text(self, main: str | None) -> str:
+        if not main:
+            return ""
+        c = self.inv.comps[main]
+        g = self.inv.groups.get(self.inv.comp_group.get(main, ""))
+        return f"{g.name if g else c.label} ({str(c.host or '').split(':')[0]})"
 
     def _allstop_events(self, c, before, now_on: dict, ts: float) -> None:
         """A vehicle connecting to or dropping off the All-Stop broker is an Events line (not on the first read)."""
@@ -145,8 +174,11 @@ class Pipeline:
                         info_changes.append((r.ts, r.comp_id, key, str(old), str(new)))
                 if c.type == "victron_cerbo":       # 1.4.0: a solar charger found by itself is an Events line
                     self._charger_event(c, st.info.get("solar_charger"), r.info.get("solar_charger"), r.ts)
-                if c.type == "allstop" and isinstance(r.info.get("allstop_vehicles"), dict):   # 1.1.0: on / off All-Stop
-                    self._allstop_events(c, st.info.get("allstop_vehicles"), r.info["allstop_vehicles"], r.ts)
+                if c.type == "allstop":                # 1.5.0: a copy of another card's server logs nothing twice
+                    main = self._allstop_main(c.id, r.info.get("allstop_ids"))
+                    r.info["allstop_same_as"] = self._same_as_text(main)
+                    if main is None and isinstance(r.info.get("allstop_vehicles"), dict):   # 1.1.0: on / off All-Stop
+                        self._allstop_events(c, st.info.get("allstop_vehicles"), r.info["allstop_vehicles"], r.ts)
                 st.info.update(r.info)
                 if any(m.name == "read_ok" and m.value == 1.0 for m in r.metrics):    # 0.9.8: not left from an old read
                     for key in READ_NOTES:

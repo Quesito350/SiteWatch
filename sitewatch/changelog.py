@@ -7,6 +7,24 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.5.0", "2026-12-17", [
+        "One All-Stop card per broker: when some VCUs name the broker by its WireGuard address, SiteWatch sees the same "
+        "clients connected at the same moment on both addresses and shows one card - the second address is on it "
+        "(\"WireGuard ..., used by ...\", checked again every 10 minutes) and Events says so once. Each vehicle "
+        "connecting or dropping off is logged once, not twice. Two cards both added by hand are not merged: the second "
+        "one says it is the same server, logs nothing twice, and one of them can be removed.",
+        "The bubble below the VCU shows the system the VCU uses: All-Stop with its broker (\"connected since 06:59\" or "
+        "\"not connected\") when the VCU's All-Stop setting is on, E-Stop with its base E-stop when it is off; an "
+        "address the VCU doesn't use is no longer shown or pinged. Vehicles on the base E-stop no longer say "
+        "\"All-Stop: not connected\" on their card.",
+        "Admin → Secrets on this server lists the secrets.env lines that were left out - by line number and why (a name "
+        "that isn't capital letters, digits and _, no '=', nothing after '=', a name given twice) - never a value; and "
+        "says which inventory file is loaded (\"generated ... from devices.xlsx\") and whether it has the VCU settings. "
+        "The All-Stop card no longer asks for a restart after adding the key: secrets.env is read again within a minute.",
+        "The scan finds an All-Stop broker (EMQX, port 18083) and lists it as \"All-Stop broker (EMQX)\", ready to add.",
+        "A subsystem ID or DKS on two vehicles whose VCUs use the same base E-stop says it is probably one vehicle under "
+        "two Mobius names (the old name can be retired in Mobius).",
+    ]),
     ("1.4.2", "2026-12-14", [
         "A Cerbo GX's Load is shown even when the Cerbo doesn't work it out itself: with its \"Has DC system\" "
         "setting off it read 0 W. SiteWatch now works it out from the battery and the solar (as the Cerbo would) "

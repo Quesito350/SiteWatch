@@ -30,6 +30,8 @@ class _SecretsFile:
         self.path: str | None = None
         self.mtime: float | None = None
         self.values: dict[str, str] = {}
+        self.skipped: list[dict] = []       # 1.5.0: the lines that were left out, and why (never a value)
+        self.error = ""
 
     def get(self, name: str) -> str | None:
         path = os.environ.get("SITEWATCH_SECRETS") or (DEFAULT_SECRETS_FILE if os.name != "nt" else "")
@@ -39,10 +41,13 @@ class _SecretsFile:
             try:
                 mtime = os.stat(path).st_mtime
             except OSError:
-                self.path, self.mtime, self.values = path, None, {}
+                self.path, self.mtime, self.values, self.skipped, self.error = path, None, {}, [], "missing"
                 return None
             if path != self.path or mtime != self.mtime:
-                self.values = load_secrets_file(Path(path))
+                skipped: list[dict] = []
+                self.values = load_secrets_file(Path(path), skipped)
+                self.skipped = skipped
+                self.error = "unreadable" if skipped and skipped[0].get("kind") == "unreadable" else ""
                 self.path, self.mtime = path, mtime
             return self.values.get(name)
 
@@ -50,29 +55,60 @@ class _SecretsFile:
 _FILE = _SecretsFile()
 
 
-def load_secrets_file(path: Path) -> dict[str, str]:
+def _shown_name(key: str) -> bool:
+    """1.5.0: a skipped line's name is shown only when a person clearly typed it ("Estop AUTH": words with a space) -
+    a pasted key or token never has a space, so a secret that lost its name is never shown."""
+    words = key.split()
+    return len(words) > 1 and len(key) <= 32 and all(len(w) <= 12 for w in words)
+
+
+def load_secrets_file(path: Path, skipped: list | None = None) -> dict[str, str]:
     """KEY=VALUE lines; '#' comments and blank lines skipped. The value is everything after the
     first '=', with matching outer quotes removed (for hand edits). Bad lines are ignored.
-    A byte-order mark (Notepad) is skipped."""
+    A byte-order mark (Notepad) is skipped. 1.5.0: `skipped` gets each line left out - its number and
+    why (a name that isn't capitals, digits and _; no '='; nothing after '='; a name given twice) - never a value."""
     out: dict[str, str] = {}
+    note = skipped.append if skipped is not None else (lambda _x: None)
     try:
         text = Path(path).read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError) as e:
+        note({"line": 0, "kind": "unreadable", "why": "UTF-16" if isinstance(e, UnicodeDecodeError) else ""})
         return out
-    for line in text.splitlines():
+    first: dict[str, int] = {}
+    for n, line in enumerate(text.splitlines(), 1):
         line = line.rstrip("\r")
-        if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if "=" not in line:
+            note({"line": n, "kind": "no_equals"})
             continue
         key, value = line.split("=", 1)
         key = key.strip()
         if not _KEY.match(key):
+            guess = re.sub(r"[^A-Z0-9]+", "_", key.upper()).strip("_")
+            note({"line": n, "kind": "name", "name": key if _shown_name(key) else None,
+                  "guess": guess if _KEY.match(guess) else None})
             continue
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
-        if value:
-            out[key] = value
-            register_secret(value)
+        if not value:
+            note({"line": n, "kind": "empty", "name": key})
+            continue
+        if key in first:
+            note({"line": n, "kind": "repeat", "name": key, "first": first[key]})
+        first[key] = n
+        out[key] = value
+        register_secret(value)
     return out
+
+
+def secrets_file_report() -> dict:
+    """1.5.0: for Admin → Secrets: was secrets.env read, how many names it gave, the lines left out (names only when
+    clearly typed by a person, never a value)."""
+    _FILE.get("")                                   # read it again if it changed
+    with _FILE.lock:
+        return {"path": bool(_FILE.path), "error": _FILE.error, "names": len(_FILE.values),
+                "skipped": [dict(x) for x in _FILE.skipped if x.get("kind") != "unreadable"]}
 
 
 def secret(name: str) -> str | None:

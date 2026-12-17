@@ -124,6 +124,8 @@ class Runtime:
         for text in self.inv_changes:        # an added device the inventory has now, a followed address it overrides
             self.events.add_system_event(time.time(), _kind(text), text)
         self.pipeline = Pipeline(self.inv, self.rules, self.tsdb, self.events)
+        if self.mobius_vehicles is not None:                # 1.5.0: an All-Stop card made from the VCUs' settings
+            self.pipeline.auto_broker = lambda cid: cid in self.mobius_vehicles.broker_cards
         self.history = History(self.inv, self.rules, self.tsdb, self.events)
         tz = self.pipeline.tz
         self.updates = UpdateManager(Path(s.data_dir), s.deploy, tz, self.settings_state, self.events)
@@ -208,6 +210,12 @@ class Runtime:
                     p = self.scheduler.poller_of(cid)
                     if p is not None and hasattr(p, "retarget"):
                         p.retarget(c.host)
+                if c.type == "allstop" and cid in old.comps:      # 1.5.0: its second addresses changed
+                    also = (c.model_extra or {}).get("also_at")
+                    if also != (old.comps[cid].model_extra or {}).get("also_at"):
+                        reader = getattr(self.scheduler.poller_of(cid), "reader", None)
+                        if hasattr(reader, "set_also"):
+                            reader.set_also(also)
         self.pipeline.sweep()
         return sorted(new)
 
@@ -277,7 +285,12 @@ class Runtime:
             try:
                 for text in self.fleet.settings.take_lines() if self.fleet is not None else []:
                     self.events.add_system_event(time.time(), "mobius", text)        # 1.3.0: VCU clashes
-                if not self.mobius_vehicles.update(self.fleet):
+                changed = self.mobius_vehicles.update(self.fleet)
+                same = self.mobius_vehicles.same_brokers(            # 1.5.0: one card per All-Stop server
+                    self.inv, lambda cid: self.pipeline.state[cid].info if cid in self.pipeline.state else {})
+                for text in same:
+                    self.events.add_system_event(time.time(), "allstop", text)
+                if not (changed or same):
                     continue
                 self._rebuild()
             except asyncio.CancelledError:

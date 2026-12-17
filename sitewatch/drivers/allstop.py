@@ -20,11 +20,21 @@ vehicle that isn't connected is no alarm - it may be parked.
                                                   the trial's time left, or expired (no RUN until it is reset)
     GET /api/v5/license                          EMQX's license (with the key): its end date; none = open-source EMQX
 Emergency Activation's 7-day end date can't be seen without a gateway login - the page says so.
+
+1.5.0 - one card per broker server. Each read keeps a fingerprint of the client list (`allstop_ids`: a short hash of
+each client's id + its exact connect time, never the ids themselves). Two All-Stop cards whose fingerprints share a
+client read the same server (two brokers would need one client connecting to both in the same millisecond): a card
+made from the VCUs' settings folds into the other one (mobius_vehicles.py `same_brokers`), whose `also_at` then lists
+that second address (the WireGuard one) with the vehicles that use it. Every ALSO_EVERY_S this reader reads the
+client list at each second address too: "same server", "not answering since", or a different server (twice in a row:
+the runtime gives it its own card again). The pipeline skips the connect / drop Events of a card that reads the same
+server as another one (pipeline.py `_allstop_main`).
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import re
 import time
 
@@ -40,6 +50,9 @@ GATEWAY_PORT = 8088                     # Ignition (1.3.0: its license)
 LICENSED = "NoneInDemo"
 PAGE, MAX_PAGES = 500, 10
 MAX_LISTED = 200
+MAX_IDS = 500                           # 1.5.0: the fingerprint's size
+ALSO_EVERY_S = 600.0                    # 1.5.0: a second address (WireGuard) read again this often
+ALSO_PAGE = 100
 ESTOP = re.compile(r"rio|groov|e-?stop|base", re.IGNORECASE)
 IGNITION = re.compile(r"ignition|gateway|scada|allstop|all-stop", re.IGNORECASE)
 
@@ -57,6 +70,21 @@ def _epoch(text) -> float | None:
         return None
 
 
+def fingerprint(clients: list[dict]) -> list[str]:
+    """1.5.0: a short hash of each client's id + exact connect time - the same on every address of one server."""
+    out = set()
+    for c in clients:
+        cid, at = str(c.get("clientid") or ""), str(c.get("connected_at") or "")
+        if cid and at:
+            out.add(hashlib.sha1(f"{cid}|{at}".encode()).hexdigest()[:12])
+    return sorted(out)[:MAX_IDS]
+
+
+def same_server(a, b) -> bool:
+    """Two fingerprints from one server: at least one client with the same id and the same connect time."""
+    return bool(a) and bool(b) and not set(a).isdisjoint(b)
+
+
 class AllStopError(Exception):
     pass
 
@@ -71,10 +99,14 @@ class AllStopReader:
         self.key_ref = ex.get("api_key_ref") or DEFAULT_KEY_REF
         self.secret_ref = ex.get("api_secret_ref") or DEFAULT_SECRET_REF
         port = int(ex.get("api_port") or API_PORT)
-        self.base = f"{ex.get('api_scheme') or 'http'}://{comp.host}:{port}"
+        self.scheme, self.port = ex.get("api_scheme") or "http", port
+        self.base = f"{self.scheme}://{comp.host}:{port}"
         gport = int(ex.get("gateway_port") or GATEWAY_PORT)
         self.gateway = f"{ex.get('gateway_scheme') or 'http'}://{comp.host}:{gport}"
         self.prev_msgs: tuple[float, float] | None = None
+        # 1.5.0: the server's other addresses (the WireGuard one), from mobius_vehicles.py - read every ALSO_EVERY_S
+        self.also = [a for a in (ex.get("also_at") or []) if isinstance(a, dict) and a.get("host")]
+        self.also_state: dict[str, dict] = {}
 
     def missing(self) -> list[str]:
         """Nothing blocks the read: the Ignition license needs no login (1.3.0). The key is for the clients list."""
@@ -116,30 +148,35 @@ class AllStopReader:
         return out
 
     # -- the API ---------------------------------------------------------------------------------
-    async def _get(self, c: httpx.AsyncClient, path: str, **params):
-        r = await c.get(self.base + path, params=params)
+    async def _get(self, c: httpx.AsyncClient, path: str, base: str | None = None, **params):
+        r = await c.get((base or self.base) + path, params=params)
         if r.status_code == 401:
             raise AllStopError("the EMQX API refused the key (401) - check ALLSTOP_EMQX_KEY / ALLSTOP_EMQX_SECRET")
         if r.status_code >= 400:
             raise AllStopError(f"the EMQX API answered {r.status_code} on {path}")
         return r.json()
 
+    async def _clients(self, c: httpx.AsyncClient, base: str | None = None, pages: int = MAX_PAGES,
+                       limit: int = PAGE) -> list[dict]:
+        clients: list[dict] = []
+        for page in range(1, pages + 1):
+            body = await self._get(c, "/api/v5/clients", base, page=page, limit=limit)
+            rows = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(rows, list):
+                raise AllStopError("the EMQX API's client list was not what EMQX 5 sends")
+            clients.extend(x for x in rows if isinstance(x, dict) and x.get("connected", True))
+            meta = body.get("meta") or {}
+            more = meta.get("hasnext")
+            if more is None:
+                more = len(rows) >= limit and page * limit < int(meta.get("count") or 0)
+            if not more:
+                break
+        return clients
+
     async def fetch(self) -> tuple[list[dict], float | None]:
         auth = (secret(self.key_ref) or "", secret(self.secret_ref) or "")
-        clients: list[dict] = []
         async with httpclient.client(timeout=10.0, auth=auth) as c:
-            for page in range(1, MAX_PAGES + 1):
-                body = await self._get(c, "/api/v5/clients", page=page, limit=PAGE)
-                rows = body.get("data") if isinstance(body, dict) else None
-                if not isinstance(rows, list):
-                    raise AllStopError("the EMQX API's client list was not what EMQX 5 sends")
-                clients.extend(x for x in rows if isinstance(x, dict) and x.get("connected", True))
-                meta = body.get("meta") or {}
-                more = meta.get("hasnext")
-                if more is None:
-                    more = len(rows) >= PAGE and page * PAGE < int(meta.get("count") or 0)
-                if not more:
-                    break
+            clients = await self._clients(c)
             total = None
             try:
                 m = await self._get(c, "/api/v5/metrics", aggregate="true")
@@ -198,13 +235,58 @@ class AllStopReader:
         text = (f"Ended {when}" if days < 0 else f"Until {when} ({days:.0f} days)") + (f" - {kind}" if kind else "")
         return [Metric("allstop_emqx_license_days", round(max(days, -9999.0), 1))], {"license_emqx": text}
 
+    # -- 1.5.0: the server's second addresses ------------------------------------------------------
+    def set_also(self, also_at) -> None:
+        """The inventory built again with other second addresses (runtime.swap_inventory): read from now on."""
+        self.also = [a for a in (also_at or []) if isinstance(a, dict) and a.get("host")]
+        keep = {str(a["host"]) for a in self.also}
+        self.also_state = {h: st for h, st in self.also_state.items() if h in keep}
+
+    def _also_rows(self) -> list[dict]:
+        out = []
+        for a in self.also:
+            st = self.also_state.get(str(a["host"])) or {}
+            out.append({"host": str(a["host"]), "vehicles": [str(v) for v in (a.get("vehicles") or [])][:20],
+                        **{k: st.get(k) for k in ("same", "checked", "down_since", "different", "error")}})
+        return out
+
+    async def check_also(self, own: list[str], now: float) -> list[dict]:
+        """Each second address read again every ALSO_EVERY_S: the same server as this one (a client with the same
+        id and connect time), a different one (counted - twice in a row and the runtime splits it off), or not
+        answering. Nobody connected on one side: can't tell (None)."""
+        auth = (secret(self.key_ref) or "", secret(self.secret_ref) or "")
+        for a in self.also:
+            host = str(a["host"])
+            st = self.also_state.setdefault(host, {"same": None, "checked": None, "down_since": None,
+                                                   "different": 0, "error": "", "tried": -1e18})
+            if now - st["tried"] < ALSO_EVERY_S:
+                continue
+            st["tried"] = now
+            try:
+                async with httpclient.client(timeout=8.0, auth=auth) as c:
+                    rows = await self._clients(c, f"{self.scheme}://{host}:{self.port}", pages=1, limit=ALSO_PAGE)
+            except (httpx.HTTPError, AllStopError, ValueError) as e:
+                st["down_since"] = st["down_since"] or time.time()
+                st["error"] = (str(e) or type(e).__name__)[:120]
+                continue
+            theirs = fingerprint(rows)
+            if own and theirs:
+                st["same"] = same_server(own, theirs)
+                st["different"] = 0 if st["same"] else st["different"] + 1
+            else:
+                st["same"] = None
+            st["checked"], st["down_since"], st["error"] = time.time(), None, ""
+        return self._also_rows()
+
     async def read(self, now: float) -> tuple[list[Metric], dict]:
         lic, lic_info = await self.ignition_license()
         if self.key_missing():
             return lic, {**lic_info, "allstop_error": "", "allstop_clients": [], "allstop_vehicles": {},
+                         "allstop_ids": [], "allstop_also": self._also_rows(),
                          "license_emqx": "Not read - needs the EMQX API key",
                          "allstop_note": f"Clients not read - add {' and '.join(self.key_missing())} (an EMQX API "
-                                         "key: EMQX dashboard → System → API Key) to secrets.env, then restart"}
+                                         "key: EMQX dashboard → System → API Key) to secrets.env - SiteWatch reads "
+                                         "the file again within a minute, no restart needed"}
         try:
             raw, total = await self.fetch()
             auth = (secret(self.key_ref) or "", secret(self.secret_ref) or "")
@@ -212,7 +294,10 @@ class AllStopReader:
                 elic, elic_info = await self.emqx_license(c)
         except (httpx.HTTPError, AllStopError, ValueError) as e:
             text = str(e) or type(e).__name__
-            return [Metric("allstop_api_ok", 0.0), *lic], {**lic_info, "allstop_error": text[:200], "allstop_note": ""}
+            return [Metric("allstop_api_ok", 0.0), *lic], {**lic_info, "allstop_error": text[:200], "allstop_note": "",
+                                                           "allstop_ids": [], "allstop_also": self._also_rows()}
+        ids = fingerprint(raw)
+        also = await self.check_also(ids, now) if self.also else []
         lic, lic_info = lic + elic, {**lic_info, **elic_info}
         clients = self.classify(raw)
         wall = time.time()
@@ -232,7 +317,7 @@ class AllStopReader:
         order = {"vehicle": 0, "estop": 1, "ignition": 2, "other": 3}
         listed = sorted(clients, key=lambda c: (order[c["kind"]], c["vehicle_name"] or "", c["client"]))[:MAX_LISTED]
         return metrics + lic, {"allstop_vehicles": vehicles, "allstop_clients": listed, "allstop_error": "",
-                               "allstop_note": "", **lic_info}
+                               "allstop_note": "", "allstop_ids": ids, "allstop_also": also, **lic_info}
 
 
 def _span(seconds: float) -> str:

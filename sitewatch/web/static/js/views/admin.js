@@ -41,7 +41,7 @@ export function adminView(root, nav) {
       load();
     } }));
     body.append(updatesPanel(status.updates), feedbackPanel(nav, () => alive), problemPanel(status, () => alive), reportPanel(status), mapPanel(status), livePanel(status),
-      discoveryPanel(nav, () => alive), speedPanel(status.speed), secretsPanel(status.secrets), eventsPanel(nav));
+      discoveryPanel(nav, () => alive), speedPanel(status.speed), secretsPanel(status.secrets, status.secrets_file, status.inventory_file), eventsPanel(nav));
   }
 
   const off = onUpdates(() => { if (status && admin.signedIn) refreshUpdatesPanel(); });
@@ -640,11 +640,21 @@ function speedPanel(sp) {
     now, h("div", { class: "actions-row" }, find), msg);
 }
 
-function secretsPanel(list) {
+function secretsPanel(list, file = {}, inv = {}) {
+  // 1.5.0: which inventory was loaded, and the secrets.env lines that were left out (line numbers and names, never values)
+  const vcu = inv.vcu_settings;
+  const invText = (inv.generated ? `generated ${inv.generated}${inv.source ? ` from ${inv.source}` : ""}` : "no \"generated\" line at its top")
+    + (vcu ? ` · VCU settings: ${vcu.enabled ? `read (${vcu.vcus} VCUs)` : "not in this inventory (devices.xlsx's Mobius map rows of Type vcu_setting)"}` : "");
+  const skipped = file.skipped || [];
   return h("section", { class: "panel pad" }, h("h2", { text: "Secrets on this server" }),
     h("p", { class: "muted", text: admin.deploy === "compose"
-      ? "Values are never shown or sent to the browser. Change them in dev-secrets/secrets.env next to compose.yaml (read again within seconds)."
+      ? "Values are never shown or sent to the browser. Change them in dev-secrets/secrets.env, in the folder of the compose.yaml that "
+        + "docker compose ls shows (read again within seconds)."
       : "Values are never shown or sent to the browser. Change them on the server: sudo bash deploy/install.sh --secrets" }),
+    h("p", { class: "small", text: `Inventory: ${invText}` }),
+    file.error ? h("p", { class: "warn-text", text: file.error }) : null,
+    skipped.length ? h("div", {}, h("p", { class: "warn-text", text: `secrets.env: ${skipped.length} line${skipped.length > 1 ? "s" : ""} not used` }),
+      h("ul", { class: "plain small" }, skipped.map((t) => h("li", { text: t })))) : null,
     h("table", { class: "info-table" }, h("tbody", {}, list.map((x) => row(x.label, h("span", { class: x.set ? "" : "muted", text: x.set ? "✓ set" : "– not set" }),
       h("span", { class: "muted", text: `  ${x.name}` }))))));
 }

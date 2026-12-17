@@ -113,16 +113,67 @@ def secret_list(r) -> list[dict]:
     refs = {ref for c in r.inv.comps.values() for ref in c.secret_refs().values()}
     if r.inv.data.netmaker.url and r.inv.data.netmaker.token_ref:
         refs.add(r.inv.data.netmaker.token_ref)
+    if any(c.type == "allstop" for c in r.inv.comps.values()):    # 1.5.0: a card made from the VCUs' settings too
+        from ..drivers.allstop import DEFAULT_KEY_REF, DEFAULT_SECRET_REF
+        refs |= {DEFAULT_KEY_REF, DEFAULT_SECRET_REF}
     out += [{"name": n, "label": "Device login (named in the inventory)", "set": bool(secret(n))}
             for n in sorted(refs - known)]
     return out
 
 
+def secrets_file(r, names: list[dict]) -> dict:
+    """1.5.0: the lines of secrets.env that were left out, as sentences - line numbers and names only, never a value.
+    A wrong name is shown only when a person clearly typed it; "it looks like X" only for a name this server uses."""
+    from ..config import secrets_file_report
+    rep = secrets_file_report()
+    wanted = {x["name"] for x in names}
+    lines = []
+    for x in rep["skipped"]:
+        n, kind, name = x["line"], x["kind"], x.get("name")
+        if kind == "name":
+            like = x.get("guess") if x.get("guess") in wanted else None
+            lines.append(f"Line {n}: " + (f"'{name}' " if name else "the name ")
+                         + "isn't one SiteWatch reads - names are capital letters, digits and _ "
+                         + (f"(it looks like {like})" if like else "(e.g. ALLSTOP_EMQX_KEY)") + " - the line is skipped")
+        elif kind == "no_equals":
+            lines.append(f"Line {n}: no '=' - the line is skipped (its text isn't shown: it could be a secret)")
+        elif kind == "empty":
+            lines.append(f"Line {n}: {name} has nothing after '=' - skipped")
+        elif kind == "repeat":
+            lines.append(f"Line {n}: {name} is on line {x.get('first')} too - the last one counts")
+    error = {"missing": "secrets.env was not found", "unreadable": "secrets.env could not be read - save it as UTF-8 "
+             "(Notepad: Save as → Encoding UTF-8)"}.get(rep["error"], "")
+    return {"read": rep["path"] and not rep["error"], "names": rep["names"], "skipped": lines, "error": error}
+
+
+def inventory_file(r) -> dict:
+    """1.5.0: which inventory this server loaded - the "generated <date> from <sheet>" of its first lines, and whether
+    it has the VCU settings (devices.xlsx's Mobius map rows of Type vcu_setting)."""
+    import re
+    from pathlib import Path
+    generated = source = None
+    try:
+        with open(Path(r.settings.inventory), encoding="utf-8-sig") as f:
+            head = [next(f, "") for _ in range(5)]
+        for line in head:
+            m = re.search(r"generated (\d{4}-\d{2}-\d{2} \d{1,2}:\d{2})(?: from (.+?))?\s*$", line)
+            if m:
+                generated, source = m.group(1), (m.group(2) or "")[:120] or None
+                break
+    except OSError:
+        pass
+    fleet = r.fleet
+    vcu = None if fleet is None else {"enabled": fleet.settings.enabled, "vcus": len(fleet.settings.vcus)}
+    return {"generated": generated, "source": source, "vcu_settings": vcu}
+
+
 @router.get("/status")
 async def status(request: Request, who: Session = Depends(require_admin)):
     r = rt(request)
+    names = secret_list(r)
     return {"name": who.name, "updates": r.updates.public_status(), "report": r.reports.public_status(),
-            "settings": r.settings_state.data, "secrets": secret_list(r), "speed": METER.summary()}
+            "settings": r.settings_state.data, "secrets": names, "speed": METER.summary(),
+            "secrets_file": secrets_file(r, names), "inventory_file": inventory_file(r)}
 
 
 # -- Server speed (stalls.py) ------------------------------------------------------

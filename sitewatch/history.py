@@ -146,29 +146,37 @@ class History:
         return hops
 
     def by_address(self, addr: str | None, g=None, typ: str | None = None):
-        """The device on SiteWatch with this address: the vehicle's own first, then one of type `typ`, then any."""
+        """The device on SiteWatch with this address: the vehicle's own first, then one of type `typ`, then any.
+        1.5.0: an All-Stop card's second address (`also_at`, its WireGuard one) counts as its address too."""
         if not addr:
             return None
         hits = [c for c in self.inv.comps.values() if c.host and str(c.host).split(":")[0] == addr]
+        seen = {c.id for c in hits}
+        hits += [c for c in self.inv.comps.values() if c.id not in seen and any(
+            str(a.get("host")) == addr for a in (c.model_extra or {}).get("also_at") or [] if isinstance(a, dict))]
         own = [c for c in hits if g is not None and self.inv.comp_group.get(c.id) == g.id]
         return next(iter(own + [c for c in hits if c.type == typ] + hits), None)
 
     def safety_hop(self, g) -> dict | None:
-        """1.3.0: the bubble on a line from the VCU - its All-Stop broker and base E-stop (the VCU's settings in
-        Mobius), coloured by those devices. None when Mobius has neither for this vehicle."""
+        """1.3.0: the bubble on a line from the VCU (the VCU's settings in Mobius), coloured by its device. 1.5.0: the
+        one system the VCU uses (mobius_vehicles.stop_mode) - "All-Stop" with its broker, or "E-Stop" with its base
+        E-stop. None when Mobius has neither for this vehicle. Mirrors views/common.js safetyHop."""
         allstop, estop = getattr(g, "allstop", None), getattr(g, "estop_base", None)
-        if not (allstop or estop):
-            return None
-        parts = []
+        if allstop == "off":                          # an inventory from before 1.5.0
+            allstop = None
         if allstop:
-            c = None if allstop == "off" else self.by_address(allstop, typ="allstop")
-            parts.append({"label": "All-Stop", "host": None if allstop == "off" else allstop,
-                          "off": allstop == "off", "comp": c.id if c else None})
-        if estop:
+            c = self.by_address(allstop, typ="allstop")
+            main = str(c.host).split(":")[0] if c is not None and c.host else None
+            part = {"label": "All-Stop", "host": allstop, "comp": c.id if c else None,
+                    "main": main if main and main != allstop else None}
+            label = "All-Stop"
+        elif estop:
             c = self.by_address(estop, g, "estop")
-            parts.append({"label": "E-Stop base", "host": estop, "comp": c.id if c else None})
-        return {"key": "estop", "label": "E-Stop / All-Stop", "branch": True, "parts": parts,
-                "comps": [p["comp"] for p in parts if p["comp"]]}
+            part, label = {"label": "E-Stop base", "host": estop, "comp": c.id if c else None}, "E-Stop"
+        else:
+            return None
+        return {"key": "estop", "label": label, "branch": True, "parts": [part],
+                "comps": [part["comp"]] if part["comp"] else []}
 
     async def path_history(self, vehicle_id: str, start: float, end: float, now: float) -> list[dict]:
         hops = self.path(vehicle_id)

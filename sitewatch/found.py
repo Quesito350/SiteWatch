@@ -234,6 +234,20 @@ def apply_networks(raw: dict, nets: dict) -> dict:
     return raw
 
 
+def apply_also_at(raw: dict, also: dict) -> dict:
+    """1.5.0: an All-Stop card's second addresses (mobius_vehicles.py `same_brokers`: the same server, e.g. its
+    WireGuard address) as `also_at: [{host, vehicles}]` on the card at the main address. A copy."""
+    if not also:
+        return raw
+    raw = copy.deepcopy(raw)
+    for key in TAB_KEYS.values():
+        for g in raw.get(key) or []:
+            for c in g.get("components") or g.get("devices") or []:
+                if c.get("type") == "allstop" and c.get("host") and str(c["host"]).split(":")[0] in also:
+                    c["also_at"] = [dict(a) for a in also[str(c["host"]).split(":")[0]]]
+    return raw
+
+
 def _settings(data_dir) -> dict:
     """settings.json, read only (the runtime's own StateFile writes it)."""
     try:
@@ -263,6 +277,7 @@ def load_site_inventory(path, data_dir, added: StateFile | None = None, mobius=N
     if mobius is not None:
         more, lines = mobius.entries(raw)
         raw, _kept, _gone = merge_added(raw, more)
+        raw = apply_also_at(raw, getattr(mobius, "also_at", None) or {})                               # 1.5.0
         changes = changes + lines
     if celona is not None:
         more, lines = celona.entries(raw)

@@ -12,6 +12,7 @@ Subnets). Private ranges only, at most MAX_ADDRESSES per scan, about RATE probes
      InfluxDB           GET /ping -> X-Influxdb-Version
      NTRIP caster       GET / -> SOURCETABLE 200 OK (a GNSS base)
      Cerbo GX           Modbus unit 100; register 800 = its serial (the MAC, as text)
+     All-Stop broker    GET :18083/status -> text naming EMQX (its no-login status page, 1.5.0)
      Windows PCs        a NetBIOS name query (UDP 137): computer name + MAC; else reverse DNS
      SNMP devices       first a v3 discovery request with NO login; only agents that answer it get
                         the site's own logins (the ones the inventory names) - never guessed ones.
@@ -60,7 +61,7 @@ MT_LTE_RSRP = "1.3.6.1.4.1.14988.1.1.16.1.1.4"
 ROLE_LABEL = {"mobius_server": "Mobius server", "influxdb": "InfluxDB", "gnss_base": "NTRIP caster (GNSS base)",
               "victron_cerbo": "Cerbo GX", "rajant": "Rajant", "tachyon": "Tachyon", "mikrotik": "MikroTik router",
               "cell_modem": "cell modem", "westermo": "Westermo", "airmax": "Ubiquiti airMAX", "switch": "switch",
-              "host": "network device"}
+              "allstop": "All-Stop broker (EMQX)", "host": "network device"}
 
 
 class ScanError(ValueError):
@@ -75,6 +76,7 @@ class Ports:
     modbus: int = 502
     snmp: int = 161
     netbios: int = 137
+    allstop: int = 18083                 # 1.5.0: EMQX's dashboard/API port (All-Stop broker)
     extra: tuple[int, ...] = (22, 80, 443)
     alive_extra: tuple[int, ...] = (3389, 445, 22, 443, 80, 5985)     # tried when ping and the Mobius ports are silent
 
@@ -310,7 +312,7 @@ class Scanner:
 
     async def _identify(self, a: str, open_: set[int]) -> Found:
         f = Found(a)
-        more = [self.ports.ntrip, self.ports.modbus, *self.ports.extra]
+        more = [self.ports.ntrip, self.ports.modbus, self.ports.allstop, *self.ports.extra]
         states = await asyncio.gather(*(tcp_check(a, p, self.timeout) for p in more))
         open_ |= {p for p, (st, _ms) in zip(more, states) if st == "open"}
         f.ports = sorted(open_)
@@ -327,6 +329,9 @@ class Scanner:
             f.how.append(f"NTRIP caster on port {self.ports.ntrip}")
         if self.ports.modbus in open_:
             await self._cerbo(a, f)
+        if self.ports.allstop in open_ and await self._emqx(a):
+            f.roles.append("allstop")
+            f.how.append(f"EMQX on port {self.ports.allstop} (All-Stop broker)")
         await self._snmp(a, f)
         nb = parse_netbios(await udp_ask(a, self.ports.netbios, netbios_request(0x4E47), self.timeout) or b"")
         if nb:
@@ -344,6 +349,15 @@ class Scanner:
         except httpx.HTTPError:
             return None
         return r.headers.get("X-Influxdb-Version") if r.status_code in (200, 204) else None
+
+    async def _emqx(self, a: str) -> bool:
+        """EMQX's status page needs no login and names the broker ("... emqx is running")."""
+        try:
+            async with httpclient.client(timeout=self.timeout + 1) as c:
+                r = await c.get(f"http://{a}:{self.ports.allstop}/status")
+        except httpx.HTTPError:
+            return False
+        return r.status_code == 200 and "emqx" in r.text[:2000].lower()
 
     async def _ntrip(self, a: str) -> bool:
         try:

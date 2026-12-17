@@ -1,6 +1,8 @@
 // Vehicle path: Mobius Server -> site network -> Rajant mesh / Celona -> radio -> router -> VCU -> VAI.
 // 1.3.0: a branch hop (the E-Stop / All-Stop bubble) hangs on a short line below the VCU, not in the row.
+// 1.5.0: one system per vehicle - "All-Stop" (its broker, and whether it is connected) or "E-Stop" (its base E-stop).
 
+import { allstopState } from "../allstop.js";
 import { h, s, setClass, setText } from "../dom.js";
 import { fmtPct, fmtValue, metricLevel, statusName } from "../fmt.js";
 import { node, store } from "../store.js";
@@ -38,16 +40,27 @@ function branchState(hop) {
   return sts.length ? Math.max(...sts) : 1;
 }
 
+function hhmm(t) {
+  return new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 function partText(p) {
-  return p.off ? `${p.label} off on this VCU` : `${p.label} ${p.host}`;
+  if (p.off) return `${p.label} off on this VCU`;
+  let text = `${p.label} ${p.host}` + (p.main ? ` (WireGuard address of ${p.main})` : "");
+  if (p.label === "All-Stop" && p.gid) {             // 1.5.0: connected to the broker? (its client list)
+    const as = allstopState(p.gid);
+    if (as) text += as.connected ? ` · connected${as.since ? ` since ${hhmm(as.since)}` : ""}` : " · not connected";
+  }
+  return text;
 }
 
 function branchEl(hop, onOpen) {
   const lines = (hop.parts || []).map((p) => {
     const dot = h("span", { class: "sdot" });
-    const line = h("div", { class: "bl" + (p.comp ? " link" : "") }, dot, h("span", { text: partText(p) }));
+    const txt = h("span", { text: partText(p) });
+    const line = h("div", { class: "bl" + (p.comp ? " link" : "") }, dot, txt);
     if (p.comp) line.addEventListener("click", (e) => { e.stopPropagation(); onOpen(`#/c/${p.comp}`); });
-    return { p, dot, line };
+    return { p, dot, line, txt };
   });
   const hs = h("div", { class: "hs" });
   const first = hop.comps?.[0];
@@ -105,6 +118,7 @@ export function pathWidget(hops, onOpen) {
         for (const x of p.lines) {
           const n = x.p.comp ? node(x.p.comp) : null;
           setClass(x.dot, "s-", statusName(n ? n.s : 1));
+          setText(x.txt, partText(x.p));                  // 1.5.0: "connected since …" stays current
           x.line.title = x.p.off ? "All-Stop is turned off in this VCU's settings (Mobius)"
             : !n ? "No device on SiteWatch has this address" : (n.s === 0 ? "OK" : n.r?.[0] || "");
         }
@@ -174,7 +188,7 @@ export function miniPath(hops) {
       if (i === hops.length - 1) nd.classList.add("mp-last");
       for (const b of branches) {
         const bd = h("span", { class: "sdot" });
-        nd.append(h("span", { class: "mp-branch" }, h("span", { class: "mp-bline" }), bd, h("span", { text: "E-Stop" }),
+        nd.append(h("span", { class: "mp-branch" }, h("span", { class: "mp-bline" }), bd, h("span", { text: b.label === "All-Stop" ? "All-Stop" : "E-Stop" }),
           ...(b.parts || []).map((p) => h("span", { class: "mp-addr", text: p.off ? "All-Stop off" : `${p.label === "All-Stop" ? "AS" : "ES"} ${p.host}` }))));
         dots.push({ hop: b, d: bd });
       }

@@ -58,27 +58,31 @@ export function vehicleHops(gid) {
   return hops;
 }
 
-// 1.3.0: the bubble on a line from the VCU - the VCU's All-Stop broker and base E-stop (its settings in Mobius),
-// coloured by the devices at those addresses. Mirrors history.py safety_hop.
+// 1.3.0: the bubble on a line from the VCU (its settings in Mobius), coloured by the device at that address.
+// 1.5.0: the one system the VCU uses (mobius_vehicles.stop_mode) - "All-Stop" with its broker (an All-Stop card's
+// second address, its WireGuard one, counts as that card's), or "E-Stop" with its base E-stop. Mirrors history.py safety_hop.
 function byAddress(addr, all, g, type) {
   if (!addr) return null;
   const hits = all.filter((c) => c.host && String(c.host).split(":")[0] === addr);
+  for (const c of all) if (!hits.includes(c) && (c.also_at || []).some((a) => a.host === addr)) hits.push(c);
   return hits.find((c) => g && c.group === g.id) || hits.find((c) => c.type === type) || hits[0] || null;
 }
 
 export function safetyHop(g, all = Object.values(store.comps)) {
-  if (!g || !(g.allstop || g.estop_base)) return null;
-  const parts = [];
-  if (g.allstop) {
-    const off = g.allstop === "off";
-    const c = off ? null : byAddress(g.allstop, all, null, "allstop");
-    parts.push({ label: "All-Stop", host: off ? null : g.allstop, off, comp: c?.id || null });
-  }
-  if (g.estop_base) {
+  if (!g) return null;
+  const broker = g.allstop && g.allstop !== "off" ? g.allstop : null;     // "off": an inventory from before 1.5.0
+  let label, part;
+  if (broker) {
+    const c = byAddress(broker, all, null, "allstop");
+    const main = c?.host ? String(c.host).split(":")[0] : null;
+    label = "All-Stop";
+    part = { label: "All-Stop", host: broker, comp: c?.id || null, main: main && main !== broker ? main : null, gid: g.id };
+  } else if (g.estop_base) {
     const c = byAddress(g.estop_base, all, g, "estop");
-    parts.push({ label: "E-Stop base", host: g.estop_base, comp: c?.id || null });
-  }
-  return { key: "estop", label: "E-Stop / All-Stop", branch: true, parts, comps: parts.map((p) => p.comp).filter(Boolean) };
+    label = "E-Stop";
+    part = { label: "E-Stop base", host: g.estop_base, comp: c?.id || null };
+  } else return null;
+  return { key: "estop", label, branch: true, parts: [part], comps: part.comp ? [part.comp] : [] };
 }
 
 // "Needs attention now" (the tab pages and the Overview): devices at Warning / Critical that are not hidden

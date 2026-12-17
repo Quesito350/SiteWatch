@@ -88,7 +88,10 @@ function vehicleCard(g, nav) {
       cells.forEach((x) => x.update());
       mp.update();
       setText(c.sub, sub());
-      const as = allstopState(g.id);
+      // 1.5.0: only on a vehicle whose VCU uses All-Stop - or on any, when no VCU settings are read (as before)
+      const usesAllstop = g.allstop && g.allstop !== "off";
+      const settingsRead = Object.values(store.groups).some((x) => x.allstop || x.estop_base);
+      const as = usesAllstop || !settingsRead ? allstopState(g.id) : null;
       asLine.classList.toggle("hidden", !as);
       if (as) {
         asLine.classList.toggle("on", as.connected);
@@ -169,7 +172,9 @@ function controlCard(g, nav) {
     const x = g.components.find((y) => y.type === "mobius_server" && has(y)) || g.components.find(has);
     return x ? String(node(x.id).i?.address || x.host).split(":")[0] : "";
   };
-  const sub = () => [KIND_LABEL[g.kind], addrOf()].filter(Boolean).join(" · ");
+  // 1.5.0: an All-Stop server's second address (its WireGuard one) - the same broker, one card
+  const also = () => g.components.flatMap((y) => y.also_at || []).map((a) => `WireGuard ${a.host}`).join(", ");
+  const sub = () => [KIND_LABEL[g.kind], addrOf(), also()].filter(Boolean).join(" · ");
   setText(c.sub, sub());
   return {
     ...c,

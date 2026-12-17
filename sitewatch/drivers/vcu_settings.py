@@ -20,6 +20,10 @@ name, its id, its hardware). A setting whose name says user / pass / secret / to
 whatever the map says: Mobius keeps the All-Stop login in the same table.
 
 Simulator vehicles (drivers/mobius.py `simulated`) are cloned on purpose and never count as clashes.
+
+1.5.0: a subsystem-ID or DKS clash whose VCUs all name one base E-stop carries `same_base` - most likely one vehicle
+under two Mobius names (an old name left behind); the text says so. The Warning rule is the same. Which system a
+vehicle uses (All-Stop or the base E-stop) is decided from these settings in mobius_vehicles.stop_mode.
 """
 
 from __future__ import annotations
@@ -198,7 +202,12 @@ class VcuSettings:
             for x, vs in sorted(by.items()):
                 names = sorted({v["vehicle"] for v in vs})
                 if len(names) > 1:
-                    out.append({"kind": kind, "value": _num_text(x), "vehicles": names, "count": len(vs)})
+                    item = {"kind": kind, "value": _num_text(x), "vehicles": names, "count": len(vs)}
+                    # 1.5.0: all of them on one base E-stop - most likely one vehicle under two Mobius names
+                    bases = {v.get("estop_ip") for v in vs}
+                    if len(bases) == 1 and next(iter(bases)):
+                        item["same_base"] = next(iter(bases))
+                    out.append(item)
         by_name: dict[str, list[dict]] = defaultdict(list)
         for v in real:
             by_name[v["vehicle"]].append(v)
@@ -214,7 +223,9 @@ class VcuSettings:
         if x["kind"] == "vehicle":
             return (f"{x['count']} VCUs report as {x['value']} in Mobius"
                     + (f" (subsystem IDs {x['subsystems']})" if x.get("subsystems") else ""))
-        return f"{LABEL[x['kind']]} {x['value']} is on {len(x['vehicles'])} vehicles' VCUs: {', '.join(x['vehicles'])}"
+        return (f"{LABEL[x['kind']]} {x['value']} is on {len(x['vehicles'])} vehicles' VCUs: {', '.join(x['vehicles'])}"
+                + (f" - {'both' if len(x['vehicles']) == 2 else 'all'} use base E-stop {x['same_base']}: probably one vehicle under two Mobius names"
+                   " (the old name can be retired in Mobius)" if x.get("same_base") else ""))
 
     def _tell(self) -> None:
         now = {f"{x['kind']}:{x['value']}": self.text(x) for x in self.clashes()}

@@ -176,11 +176,12 @@ def test_estop_and_allstop_devices_from_the_vcu_settings(tmp_path):
     raw = _raw()
     entries, lines = mv.entries(raw, now)
     inv = parse_inventory(merge_added(raw, entries)[0])
-    assert inv.groups["roller"].allstop == "10.200.0.11" and inv.groups["roller"].estop_base == "10.200.254.40"
-    assert inv.groups["truck-a"].allstop == "off" and inv.groups["truck-a"].estop_base == "10.200.254.40"
-    assert inv.groups["mobius-dozer9"].allstop == "10.200.0.11" and inv.groups["mobius-dozer9"].estop_base == "10.200.254.41"
+    # 1.5.0: only the system the VCU uses - All-Stop on: the broker; off: the base E-stop
+    assert inv.groups["roller"].allstop == "10.200.0.11" and inv.groups["roller"].estop_base is None
+    assert inv.groups["truck-a"].allstop is None and inv.groups["truck-a"].estop_base == "10.200.254.40"
+    assert inv.groups["mobius-dozer9"].allstop == "10.200.0.11" and inv.groups["mobius-dozer9"].estop_base is None
     es = {c.id: (c.type, c.host, c.optional) for c in inv.comps.values() if c.type == "estop"}
-    assert es == {"roller-estop": ("estop", "10.200.254.40", True), "mobius-dozer9-estop": ("estop", "10.200.254.41", True)}
+    assert es == {"truck-a-estop": ("estop", "10.200.254.40", True)}         # no E-Stop base for All-Stop vehicles
     broker = inv.comps["allstop-10-200-0-11-broker"]                          # one card for the broker nobody added
     assert broker.type == "allstop" and broker.host == "10.200.0.11" and inv.group_tab["allstop-10-200-0-11"] == "control"
     assert inv.groups["allstop-10-200-0-11"].name == "All-Stop"
@@ -194,10 +195,11 @@ def test_estop_and_allstop_devices_from_the_vcu_settings(tmp_path):
 
     hist = History(inv, RuleSet(load_rules()), MemoryTSDB(), EventStore())
     hop = hist.path("roller")[-1]
-    assert hop["key"] == "estop" and hop["branch"] and hop["comps"] == ["allstop-10-200-0-11-broker", "roller-estop"]
-    assert [(p["label"], p["host"]) for p in hop["parts"]] == [("All-Stop", "10.200.0.11"), ("E-Stop base", "10.200.254.40")]
-    hop = hist.path("truck-a")[-1]                                            # All-Stop off; the E-stop another's device
-    assert hop["parts"][0]["off"] and hop["parts"][0]["comp"] is None and hop["comps"] == ["roller-estop"]
+    assert hop["key"] == "estop" and hop["branch"] and hop["comps"] == ["allstop-10-200-0-11-broker"]
+    assert hop["label"] == "All-Stop" and [(p["label"], p["host"]) for p in hop["parts"]] == [("All-Stop", "10.200.0.11")]
+    hop = hist.path("truck-a")[-1]                                            # All-Stop off: the base E-stop only
+    assert hop["label"] == "E-Stop" and [(p["label"], p["host"]) for p in hop["parts"]] == [("E-Stop base", "10.200.254.40")]
+    assert hop["comps"] == ["truck-a-estop"]
 
 
 def test_a_base_estop_client_is_not_its_vehicle():
@@ -247,7 +249,7 @@ def test_the_sites_own_allstop_wins_and_remove_keeps_it_out(tmp_path):
     assert "allstop-10-200-0-11" in inv.groups
     (data / "state" / "removed.json").write_text(json.dumps({"entries": [{"id": "allstop-10-200-0-11"}]}))
     inv, _b, _c = load_site_inventory(path, data, mobius=mv2)
-    assert "allstop-10-200-0-11" not in inv.groups and "roller-estop" in inv.comps
+    assert "allstop-10-200-0-11" not in inv.groups and "truck-a-estop" in inv.comps
 
 
 # -- the All-Stop's licenses ---------------------------------------------------------------------

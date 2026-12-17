@@ -19,6 +19,14 @@ for the bubble beside the VCU. The base E-stop is pinged as the vehicle's "E-Sto
 it Offline) unless a device on SiteWatch has that address already; an All-Stop broker no device has gets a card of its
 own in the Control Room (type allstop, one Events line). A device of the site's own at that address always wins.
 
+1.5.0 - only the system the VCU uses (`stop_mode`): All-Stop on with a broker = the group gets `allstop` (the broker);
+All-Stop off - or not in Mobius - with a base E-stop = `estop_base` and the "E-Stop base" device to ping; an address
+the VCU doesn't use is left out. One card per broker server: a card made here whose client list is the same server's
+as another All-Stop card's (`same_brokers`, drivers/allstop.py `same_server`) folds into that card - its address is
+kept in `brokers` (address -> the main card's address) and becomes that card's `also_at` (found.apply_also_at), with
+the vehicles that use it. Main = a card added by hand (devices.xlsx, Add a device by address), else the address more
+VCUs use. A second address that answers twice as a different server gets its card back.
+
 What Mobius said last is kept in <data>/state/mobius_vehicles.json, so the vehicles are there at once after
 a restart; one unheard of for KEEP_S is dropped there. The entries are worked out again at every load
 (found.load_site_inventory) - in added.json's shape, merged by found.merge_added.
@@ -48,17 +56,37 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")[:40].strip("-") or "x"
 
 
+def stop_mode(on, broker, estop) -> str | None:
+    """1.5.0: the system the VCU uses. All-Stop on: "allstop" when it has a broker; All-Stop off: "estop" when it has a
+    base E-stop; not in Mobius: "estop" with a base E-stop, else "allstop" with a broker. None = neither."""
+    if on is not None and on != 0:
+        return "allstop" if broker else None
+    if on == 0:
+        return "estop" if estop else None
+    return "estop" if estop else "allstop" if broker else None
+
+
+def _host(c) -> str:
+    return str(c.get("host") if isinstance(c, dict) else c.host).split(":")[0]
+
+
 class MobiusVehicles:
     def __init__(self, data_dir=None, clock=time.time):
         self.clock = clock
-        self.file = StateFile(Path(data_dir) / "state" / "mobius_vehicles.json", {"vehicles": {}, "told": {}}) \
-            if data_dir else None
+        self.file = StateFile(Path(data_dir) / "state" / "mobius_vehicles.json",
+                              {"vehicles": {}, "told": {}, "brokers": {}}) if data_dir else None
         st = self.file.data if self.file else {}
         self.data: dict[str, dict] = {str(k): dict(v) for k, v in (st.get("vehicles") or {}).items() if isinstance(v, dict)}
         self.told: dict[str, str] = dict(st.get("told") or {})       # name -> what Events last said about it
         self.groups: dict[str, str] = {}                             # Mobius name -> group id (the last load)
         self.auto: set[str] = set()                                  # names that are vehicles of their own
         self.saved_at = 0.0
+        # 1.5.0: a broker address that is another All-Stop card's server -> {"main": that card's address, "since"}
+        self.brokers: dict[str, dict] = {str(k): dict(v) for k, v in (st.get("brokers") or {}).items()
+                                         if isinstance(v, dict) and v.get("main")}
+        self.broker_cards: dict[str, str] = {}                       # the last load: card id -> address (made here)
+        self.broker_users: dict[str, list[str]] = {}                 # broker address -> the vehicles that use it
+        self.also_at: dict[str, list[dict]] = {}                     # main card's address -> [{host, vehicles}]
 
     # -- what Mobius said ----------------------------------------------------------------------
     def update(self, fleet, now: float | None = None) -> bool:
@@ -111,7 +139,7 @@ class MobiusVehicles:
 
     def save(self) -> None:
         if self.file:
-            self.file.update(vehicles=self.data, told=self.told)
+            self.file.update(vehicles=self.data, told=self.told, brokers=self.brokers)
 
     # -- into the inventory ---------------------------------------------------------------------
     def entries(self, raw: dict, now: float | None = None) -> tuple[list[dict], list[str]]:
@@ -121,9 +149,11 @@ class MobiusVehicles:
         by_name: dict[str, dict] = {}
         by_ip: dict[str, dict] = {}
         ids = {g.get("id") for key in ("vehicles", "control_room", "infrastructure") for g in raw.get(key) or []}
-        all_hosts = {str(c["host"]).split(":")[0] for key in ("vehicles", "control_room", "infrastructure")
-                 for g in raw.get(key) or [] for c in g.get("components") or g.get("devices") or [] if c.get("host")}
-        brokers: dict[str, int] = {}                             # 1.3.0: All-Stop address -> how many vehicles
+        every = [c for key in ("vehicles", "control_room", "infrastructure")
+                 for g in raw.get(key) or [] for c in g.get("components") or g.get("devices") or [] if c.get("host")]
+        all_hosts = {_host(c) for c in every}
+        allstop_hosts = {_host(c) for c in every if c.get("type") == "allstop"}
+        brokers: dict[str, list[str]] = {}                       # 1.3.0: All-Stop address -> the vehicles using it
         for g in vehicles:
             for n in (g.get("mobius_asset"), g.get("name")):
                 if n:
@@ -191,14 +221,26 @@ class MobiusVehicles:
             if self.told.get(name) != "auto":
                 lines.append(f"Added from Mobius: {name}" + (f" ({what})" if what else ""))
                 self.told[name] = "auto"
-        several = len(brokers) > 1
-        for addr, n in sorted(brokers.items()):                  # 1.3.0: a card for a broker nobody has added
+        # 1.5.0: a broker address that is another card's server (a card of the site's, or one made here just below)
+        main_of = {a: (self.brokers.get(a) or {}).get("main") for a in brokers}
+        made_here = {a for a in brokers if a not in all_hosts and not main_of[a]}
+        folded = {a: m for a, m in main_of.items()
+                  if m and m != a and a not in all_hosts and (m in allstop_hosts or m in made_here)}
+        several = len(set(brokers) - set(folded)) > 1
+        cards: dict[str, str] = {}
+        also: dict[str, list[dict]] = {}
+        for addr, users in sorted(brokers.items()):              # 1.3.0: a card for a broker nobody has added
             if addr in all_hosts:
                 continue
+            if addr in folded:                                   # 1.5.0: shown on that card as its second address
+                also.setdefault(folded[addr], []).append({"host": addr, "vehicles": sorted(set(users))})
+                continue
+            n = len(users)
             bid = f"allstop-{slug(addr)}"
             if bid in ids:
                 continue
             ids.add(bid)
+            cards[f"{bid}-broker"] = addr
             out.append({"key": f"mobius:{bid}", "tab": "control",
                         "group": {"id": bid, "name": f"All-Stop {addr}" if several else "All-Stop", "kind": "server"},
                         "component": {"id": f"{bid}-broker", "type": "allstop", "name": "All-Stop broker", "host": addr}})
@@ -207,26 +249,63 @@ class MobiusVehicles:
                 lines.append(f"Added from the VCUs' settings in Mobius: the All-Stop broker at {addr} "
                              + ("(1 vehicle uses it)" if n == 1 else f"({n} vehicles use it)"))
                 self.told[said] = "added"
+        self.broker_cards, self.also_at = cards, also
+        self.broker_users = {a: sorted(set(u)) for a, u in brokers.items()}
         self.groups, self.auto = groups, auto
         self.save()
         return out, lines
 
     def _safety_entries(self, group: dict, e: dict, hosts: set, brokers: dict) -> list:
         """1.3.0: the vehicle's All-Stop / base E-stop as group fields, and its E-Stop base device to ping - unless
-        a device on SiteWatch (or another vehicle's E-Stop base) has that address already."""
+        a device on SiteWatch (or another vehicle's E-Stop base) has that address already. 1.5.0: only the one the VCU
+        uses (`stop_mode`) - an All-Stop vehicle gets no E-Stop base, an E-Stop vehicle no broker."""
         out = []
-        on, broker, est = e.get("allstop_on"), e.get("allstop_ip"), e.get("estop_ip")
-        if on == 0:
-            group["allstop"] = "off"
-        elif broker:
+        broker, est = e.get("allstop_ip"), e.get("estop_ip")
+        mode = stop_mode(e.get("allstop_on"), broker, est)
+        if mode == "allstop":
             group["allstop"] = broker
-            brokers[broker] = brokers.get(broker, 0) + 1
-        if est:
+            brokers.setdefault(broker, []).append(str(group.get("name") or group["id"]))
+        elif mode == "estop":
             group["estop_base"] = est
             if est not in hosts:
                 hosts.add(est)                                   # one device per address: the next vehicle reuses it
                 out.append(self._entry(group, f"{group['id']}-estop", "estop", "E-Stop base", host=est, optional=True))
         return out
+
+    # -- 1.5.0: one card per All-Stop server --------------------------------------------------------
+    def same_brokers(self, inv, info_of, now: float | None = None) -> list[str]:
+        """A card made here (from the VCUs' settings) that reads the same server as another All-Stop card folds into
+        it: its address is kept as that card's second address. A second address that answered twice in a row as a
+        different server gets its own card again. Events lines - any line means: build the inventory again."""
+        from .drivers.allstop import same_server
+        now = self.clock() if now is None else now
+        lines: list[str] = []
+        cards = [c for c in inv.comps.values() if c.type == "allstop" and c.host]
+        info = {c.id: info_of(c.id) or {} for c in cards}
+        for c in cards:                                          # split off: a different server after all
+            for a in info[c.id].get("allstop_also") or []:
+                host = str(a.get("host") or "")
+                if (a.get("different") or 0) >= 2 and (self.brokers.get(host) or {}).get("main") == _host(c):
+                    self.brokers.pop(host, None)
+                    lines.append(f"All-Stop: {host} answers as a different broker from {_host(c)} - "
+                                 "a card of its own again")
+        rank = lambda c: (c.id in self.broker_cards, -len(self.broker_users.get(_host(c), [])), _host(c))  # noqa: E731
+        for a in cards:
+            if a.id not in self.broker_cards or _host(a) in self.brokers:
+                continue
+            mine = info[a.id].get("allstop_ids")
+            twins = [c for c in cards if c.id != a.id and same_server(mine, info[c.id].get("allstop_ids"))]
+            if not twins:
+                continue
+            main = min([a, *twins], key=rank)
+            if main.id == a.id:                                  # the main one: the other folds into it
+                continue
+            self.brokers[_host(a)] = {"main": _host(main), "since": now}
+            lines.append(f"All-Stop: {_host(a)} is the same broker as {_host(main)} (its WireGuard address) - "
+                         "shown on one card")
+        if lines:
+            self.save()
+        return lines
 
     @staticmethod
     def _entry(group: dict, cid: str, typ: str, name: str, host: str | None = None, mac: str | None = None,

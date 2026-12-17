@@ -31,7 +31,8 @@ export function vcuSettingsPanel(nav) {
       return h("li", {}, dot(3), h("span", {}, `${x.count} VCUs report as `, link(x.value, groupOf[x.value]),
         ` in Mobius${x.subsystems ? ` (subsystem IDs ${x.subsystems})` : ""} - one of them has the wrong vehicle name, or a VCU was swapped`));
     }
-    return h("li", {}, dot(3), h("span", {}, `${LABEL[x.kind]} ${x.value} is on ${x.vehicles.length} vehicles' VCUs: `, ...names(x.vehicles)));
+    return h("li", {}, dot(3), h("span", {}, `${LABEL[x.kind]} ${x.value} is on ${x.vehicles.length} vehicles' VCUs: `, ...names(x.vehicles),
+      x.same_base ? ` - ${x.vehicles.length === 2 ? "both" : "all"} use base E-stop ${x.same_base}: probably one vehicle under two Mobius names (the old name can be retired in Mobius)` : ""));
   }
 
   async function load() {

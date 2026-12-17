@@ -417,6 +417,8 @@ class Inventory:
                         "serial": c.serial, "mac": c.mac, "hostname": c.hostname, "address": c.address,
                         "link": c.link, "role": c.role, "install_rssi": c.install_rssi, "port": c.port,
                         "notes": c.notes, "partner": self.link_partner(c.id),
+                        **({"also_at": (c.model_extra or {}).get("also_at")}          # 1.5.0: an All-Stop server's
+                           if c.type == "allstop" and (c.model_extra or {}).get("also_at") else {}),   # 2nd address
                     } for c in g.components],
                 })
             tabs.append({"id": tab, "title": title, "groups": groups})
