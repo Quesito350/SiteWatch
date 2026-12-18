@@ -41,6 +41,9 @@ log = logging.getLogger("sitewatch.drivers")
 SETTINGS = ("subsystem_id", "dks", "allstop_on", "allstop_ip", "estop_ip")
 TEXT = ("allstop_ip", "estop_ip")
 WINDOW = "7d"
+RECENT_WINDOW = "1d"        # 1.7.2: once read, later reads look back a day, merged into what is kept ...
+RECENT_S = 86400.0          # ... while the last good read is younger than this
+KEEP_S = 7 * 86400.0        # a VCU whose newest setting is older goes (what a WINDOW read gives)
 EVERY_S = 600.0
 KEYS_EVERY_S = 3600.0
 TIMEOUT_S = 20.0
@@ -125,8 +128,12 @@ class VcuSettings:
         if now - self.names_at < KEYS_EVERY_S and self.names:
             return
         out: dict[tuple[str, str], dict[str, list[str]]] = {}
+        if getattr(c, "version", "") is None:                         # its version: 3.x gets a time limit
+            await c.ping()
+        where = f" WHERE time > now() - {WINDOW}" if getattr(c, "v3", False) else ""   # 1.7.2: never over all time
         for table, tag in {(s["measurement"], s["key_tag"]) for s in self.specs.values()}:
-            rows = await c.query(f"SHOW TAG VALUES FROM {q_ident(table)} WITH KEY = {q_ident(tag)}", timeout=TIMEOUT_S)
+            rows = await c.query(f"SHOW TAG VALUES FROM {q_ident(table)} WITH KEY = {q_ident(tag)}{where}",
+                                 timeout=TIMEOUT_S)
             have = [str(v[1]) for s in rows for v in (s.get("values") or []) if len(v) > 1 and v[1]]
             found: dict[str, list[str]] = {}
             for name, s in self.specs.items():
@@ -142,22 +149,26 @@ class VcuSettings:
         """Reads every VCU's settings (`simulated(name)` says which vehicles are the Mobius simulator's). False when
         Mobius didn't answer - tried again at the next EVERY_S, never a reason to fail the poll."""
         self.tried = now
+        recent = now - self.at < RECENT_S                       # 1.7.2: a day's look-back, merged
+        window = RECENT_WINDOW if recent else WINDOW
         try:
             await self._names(c, now)
-            vcus: dict[str, dict] = {}
+            vcus: dict[str, dict] = ({k: {**v, "_t": dict(v.get("_t") or {})} for k, v in self.vcus.items()}
+                                     if recent else {})
             for (table, tag), found in self.names.items():
                 if not found:
                     continue
                 fields = sorted({self.specs[n]["field"] for names in found.values() for n in names})
                 where = " OR ".join(f"{q_ident(tag)} = {q_str(k)}" for k in sorted(found))
                 q = (f"SELECT {', '.join(q_ident(f) for f in fields)} FROM {q_ident(table)} WHERE ({where}) "
-                     f"AND time > now() - {WINDOW} GROUP BY * ORDER BY time DESC LIMIT 1")
+                     f"AND time > now() - {window} GROUP BY * ORDER BY time DESC LIMIT 1")
                 for ser in await c.query(q, timeout=TIMEOUT_S):
                     self._take(ser, tag, found, vcus)
         except InfluxError as e:
             self.error = str(e)[:160]
             log.warning("VCU settings not read from Mobius (%s) - trying again in %.0f min", e, EVERY_S / 60)
             return False
+        vcus = {k: v for k, v in vcus.items() if now - v["t"] <= KEEP_S}     # as a 7-day read would give
         for v in vcus.values():
             v["simulated"] = bool(simulated(v["vehicle"]))
         self.vcus, self.at, self.error = vcus, now, None

@@ -27,6 +27,11 @@ class InfluxError(Exception):
     pass
 
 
+class InfluxQueryError(InfluxError):
+    """1.7.2: the server answered, with an error for this query (too many files, out of memory, a bad name) - the
+    server itself is there, so a reader going over many tables can skip this one and go on."""
+
+
 class InfluxClient:
     def __init__(self, url: str, database: str | None = None, user: str | None = None,
                  password: str | None = None, timeout: float = 5.0):
@@ -94,10 +99,10 @@ class InfluxClient:
         except ValueError:
             raise InfluxError(f"InfluxDB answered {r.status_code} without JSON") from None
         if "error" in body:
-            raise InfluxError(f"InfluxDB: {body['error']}")
+            raise InfluxQueryError(f"InfluxDB: {body['error']}")
         res = (body.get("results") or [{}])[0]
         if "error" in res:
-            raise InfluxError(f"InfluxDB: {res['error']}")
+            raise InfluxQueryError(f"InfluxDB: {res['error']}")
         return res.get("series") or []
 
 

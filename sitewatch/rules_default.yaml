@@ -39,7 +39,7 @@ metrics:
 
   # GNSS - RTK fixed is OK, float is Warning, anything else Critical
   gnss_mode:              {enum: {4: ok, 5: warning, "*": critical}}
-  gnss_corr_age_s:        {warn: 5, crit: 30}
+  gnss_corr_age_s:        {warn: 5, crit: 30, for: 30s}   # 1.7.2: an age moving 4 <-> 5 s no longer warns every check
   gnss_sats:              {low_warn: 8, low_crit: 5}
   gnss_hdop:              {warn: 2.0, crit: 4.0}
   gnss_rms_m:             {warn: 0.10, crit: 0.30}

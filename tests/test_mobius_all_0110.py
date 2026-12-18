@@ -1,5 +1,5 @@
-"""0.11.0 all of a vehicle's Mobius telemetry: every table (not the first 60), the first pass looking back a
-day, each field's last value kept (a parked vehicle keeps it), the per-group cap, and one value's history for
+"""0.11.0 all of a vehicle's Mobius telemetry: every table (not the first 60), the first pass looking back an
+hour (1.7.2; was a day), each field's last value kept (a parked vehicle keeps it), the per-group cap, and one value's history for
 its chart - only for a value the explorer has seen, nothing typed reaching the query. Made-up names only."""
 
 import asyncio
@@ -30,13 +30,13 @@ def _tables(now):
     tables = {f"Telemetry {i:03d}": {"fields": {"Value": "float"}, "tags": {TAG: ["O'Neil Truck"]},
                                      "points": [(now - 30, who, {"Value": float(i)})]} for i in range(70)}
     tables["Old Table"] = {"fields": {"Value": "float"}, "tags": {TAG: ["O'Neil Truck"]},
-                           "points": [(now - 5 * 3600, who, {"Value": 7.0})]}           # 5 h ago: the first pass only
+                           "points": [(now - 40 * 60, who, {"Value": 7.0})]}             # 40 min ago: the first pass only (1.7.2: 1 h)
     tables["Engine"] = {"fields": {"Rpm": "float", "Mode": "string", "api_key": "string"}, "tags": {TAG: ["O'Neil Truck"]},
                         "points": [(now - 60 * k, who, {"Rpm": 1000.0 + k, "Mode": "AUTO", "api_key": "leak"}) for k in range(1, 300)]}
     return tables
 
 
-def test_every_table_the_day_then_ten_minutes_and_values_kept():
+def test_every_table_an_hour_then_ten_minutes_and_values_kept():
     now = time.time()
     fake = FakeInflux("mobius", _tables(now))
     try:
@@ -45,7 +45,7 @@ def test_every_table_the_day_then_ten_minutes_and_values_kept():
         first = [q for q in fake.queries if q.startswith("SELECT *")]
         rows = {(r["m"], r["f"]): r for r in ex.group("truck-a")["rows"]}
         assert len(ex.schema) == 72 and len(first) == 72                       # more than the old 60
-        assert all("now() - 24h" in q for q in first)
+        assert all("now() - 1h" in q for q in first)            # 1.7.2: was 24h
         assert rows[("Old Table", "Value")]["v"] == 7.0 and rows[("Engine", "Rpm")]["v"] == 1001.0
         assert ("Engine", "api_key") not in rows                                 # secret-like fields stay out
         fake.queries.clear()

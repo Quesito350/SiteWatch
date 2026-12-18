@@ -18,6 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _SECRETS: set[str] = set()
+# 1.7.2: a login's user name is not masked (a user name that is also a word in device names starred that word
+# everywhere in the logs) - unless it is an email address (it can be a person's) or also a password / key / token
+_USER_NAME = re.compile(r"(^|_)(USER|USERNAME|USER_NAME|LOGIN)$", re.IGNORECASE)
 _KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
 DEFAULT_SECRETS_FILE = "/run/sitewatch/secrets.env"
 # Webhook URLs carry their key in the query string (sig=...); never show those.
@@ -98,7 +101,7 @@ def load_secrets_file(path: Path, skipped: list | None = None) -> dict[str, str]
             note({"line": n, "kind": "repeat", "name": key, "first": first[key]})
         first[key] = n
         out[key] = value
-        register_secret(value)
+        register_secret(value, key)
     return out
 
 
@@ -114,13 +117,17 @@ def secrets_file_report() -> dict:
 def secret(name: str) -> str | None:
     value = os.environ.get(name) or _FILE.get(name)
     if value:
-        register_secret(value)
+        register_secret(value, name)
     return value or None
 
 
-def register_secret(value: str) -> None:
-    if value and len(value) >= 3:
-        _SECRETS.add(value)
+def register_secret(value: str, name: str | None = None) -> None:
+    """Mask `value` wherever text is masked. `name`: the secret's name - a user name (1.7.2) is not masked."""
+    if not value or len(value) < 3:
+        return
+    if name and _USER_NAME.search(name) and "@" not in value:
+        return
+    _SECRETS.add(value)
 
 
 def mask(text: str | None) -> str | None:

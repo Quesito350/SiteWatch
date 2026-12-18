@@ -182,7 +182,7 @@ class Runtime:
                 self.tasks.append(asyncio.create_task(self._cells_from_celona()))
             if self.inv.data.mobius.influx_url:       # everything else Mobius has, for the pages
                 from .drivers.mobius_explore import MobiusExplorer
-                self.mobius = MobiusExplorer(self.inv)
+                self.mobius = MobiusExplorer(self.inv, state_path=Path(s.data_dir) / "mobius_explore.json")   # 1.7.2
                 self.tasks.append(asyncio.create_task(self.mobius.run()))
             from .found import Discovery
             self.discovery = Discovery(self)

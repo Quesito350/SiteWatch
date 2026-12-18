@@ -19,6 +19,15 @@ What a "who" value does not match is kept as "Mobius knows, not in the inventory
 vehicles and client PCs missing from the sheet show up. A vehicle with lat / lon fields gets its map
 pin from here. Read-only SELECT / SHOW only; fields named like passwords, tokens or keys are dropped,
 text is cut to 200 characters, and problem reports get counts only, never values.
+
+1.7.2, gentle on the Mobius server (a test PC's first minute after a start was 1,410 queries, one table's 24-hour
+ask ran out of the server's memory, and that one failure started the whole pass again every 5 minutes):
+  - what it learned (the layout, the kept values) is saved in `<data>/mobius_explore.json` after each pass and read
+    back at start, so the first pass looks back only to that save (FIRST_MIN_S - FIRST_MAX_S; FIRST_WINDOW with
+    nothing saved) and only tables it doesn't know yet get their layout looked up (all of them every LAYOUT_FULL_S);
+  - a table the server refuses (`InfluxQueryError`) is skipped for SKIP_S, doubling to SKIP_MAX_S, and the pass goes
+    on; STOP_AFTER refusals in a row or an unreachable server stop the pass, and the next try continues there;
+  - a query at most every PAUSE_S (layout too), a pass at most every PASS_S.
 """
 
 from __future__ import annotations
@@ -27,19 +36,30 @@ import asyncio
 import logging
 import re
 import time
+from pathlib import Path
 
 from ..config import secret
-from .influx import ASSET_LIKE, PEOPLE_LIKE, InfluxClient, InfluxError, find_database, forget_database, q_ident, q_str
+from ..state import write_json_atomic
+from .influx import (ASSET_LIKE, PEOPLE_LIKE, InfluxClient, InfluxError, InfluxQueryError, find_database,
+                     forget_database, q_ident, q_str)
 from .mobius_map import map_tables, mobius_map
 
 log = logging.getLogger("sitewatch.drivers")
 
-PASS_S = 120.0                 # a pass over every measurement starts at most this often
-PAUSE_S = 0.1                  # between two queries of a pass
-SCHEMA_EVERY_S = 1800.0
+PASS_S = 300.0                 # a pass over every measurement starts at most this often (1.7.2: was 120)
+PAUSE_S = 0.25                 # between two queries, so at most 4 a second (1.7.2: was 0.1, passes only)
+SCHEMA_EVERY_S = 1800.0        # SHOW MEASUREMENTS: new tables
+LAYOUT_FULL_S = 86400.0        # 1.7.2: every table's fields, tags and "who" again (was every SCHEMA_EVERY_S)
 BACKOFF_S = 300.0
 WINDOW = "10m"
-FIRST_WINDOW = "24h"           # the first pass after a start
+FIRST_WINDOW = "1h"            # the first pass after a start with nothing saved (1.7.2: was 24h)
+FIRST_MIN_S = 600.0            # 1.7.2: with a save, back to it (+ a minute), at least this ...
+FIRST_MAX_S = 3600.0           # ... and at most this
+SKIP_S = 1800.0                # 1.7.2: a table the server refused is left out this long ...
+SKIP_MAX_S = 6 * 3600.0        # ... doubling to this
+STOP_AFTER = 3                 # 1.7.2: refusals in a row that stop the pass (the server is struggling)
+SAVE_EVERY_S = 300.0
+STATE_VERSION = 1
 TAG_WINDOW = "1d"
 MAX_MEASUREMENTS = 1000        # the mapped ones first (mobius_map), then the rest by name
 MAX_ROWS = 3000                # values kept per group (the newest)
@@ -63,7 +83,7 @@ def _public(row: dict) -> dict:
 
 
 class MobiusExplorer:
-    def __init__(self, inv, timeout: float = 10.0, pause: float = PAUSE_S):
+    def __init__(self, inv, timeout: float = 10.0, pause: float = PAUSE_S, state_path: str | Path | None = None):
         cfg = inv.data.mobius
         ex = cfg.model_extra or {}
         self.inv = inv
@@ -74,7 +94,8 @@ class MobiusExplorer:
         self.names = self._names(inv)
         self.mapped = map_tables(mobius_map(inv))
         self.schema: dict[tuple[str, str], dict] = {}          # (db, measurement) -> {"fields", "tags", "who"}
-        self.schema_at = -1e18
+        self.schema_at = -1e18                                 # SHOW MEASUREMENTS
+        self.layout_at = -1e18                                 # 1.7.2: every table's layout looked up
         self.kept: dict[str, dict[tuple[str, str], dict]] = {}  # gid -> {(measurement, field): row}
         self.positions: dict[str, tuple[float, float, float]] = {}
         self.unmatched: dict[str, dict] = {}
@@ -83,10 +104,20 @@ class MobiusExplorer:
         self.pass_s: float | None = None                       # how long the last pass took
         self.error: str | None = None
         self.last_ok: float | None = None
+        self.cursor = 0                                        # 1.7.2: the next table of the pass going on
+        self.pass_window: str | None = None                    # ... its look-back
+        self.pass_started: float | None = None
+        self.skip: dict[str, dict] = {}                        # 1.7.2: measurement -> {until, n} (refused by the server)
+        self.state_path = Path(state_path) if state_path else None
+        self.saved_at: float | None = None                     # 1.7.2: when what was read back had been saved
+        self.written_at = -1e18
+        self._asked = 0
         self._history: dict[tuple, tuple[float, dict]] = {}
         self._history_running: dict[tuple, asyncio.Future] = {}     # 1.7.0: one query per chart at a time
         self._history_slots = asyncio.Semaphore(HISTORY_AT_ONCE)
         self.history_queries = 0
+        if self.state_path:
+            self._load()
 
     @staticmethod
     def _names(inv) -> dict[str, str]:
@@ -121,27 +152,65 @@ class MobiusExplorer:
             except Exception as e:  # noqa: BLE001 - a surprise in the data must not stop the explorer
                 log.exception("Mobius explorer failed")
                 self.error, wait = f"explorer error ({type(e).__name__})", BACKOFF_S
+            await self.save()                          # 1.7.2: a stopped pass's values are kept too
             await asyncio.sleep(max(wait, PASS_S - (time.monotonic() - started), 5.0))
 
+    def first_window(self, now: float) -> str:
+        """1.7.2: the first pass's look-back - to the save read back at start (+ a minute, FIRST_MIN_S to FIRST_MAX_S),
+        FIRST_WINDOW with nothing saved."""
+        if self.saved_at is None:
+            return FIRST_WINDOW
+        s = min(max(now - self.saved_at + 60.0, FIRST_MIN_S), FIRST_MAX_S)
+        return f"{int(s // 60)}m"
+
+    async def _q(self, c: InfluxClient, q: str, db: str | None = None) -> list[dict]:
+        """1.7.2: every query of a pass or a layout, PAUSE_S apart."""
+        if self._asked and self.pause:
+            await asyncio.sleep(self.pause)
+        self._asked += 1
+        return await c.query(q, db)
+
     async def once(self, now: float | None = None) -> None:
-        """One pass over every measurement, merged into what is kept."""
+        """One pass over every measurement, merged into what is kept - or, after a stop, the rest of it. 1.7.2: a
+        table the server refuses is skipped (SKIP_S, doubling); STOP_AFTER in a row, or no server, end this try
+        with InfluxError and the next one goes on from there."""
         now = time.time() if now is None else now
-        t0 = time.monotonic()
-        window = FIRST_WINDOW if not self.passes else WINDOW
+        self._asked = 0
         async with self._client() as c:
-            if now - self.schema_at >= SCHEMA_EVERY_S:
-                self.schema = await self._layout(c)
-                self.schema_at = now
-            for i, ((db, m), s) in enumerate(list(self.schema.items())):
-                if i and self.pause:
-                    await asyncio.sleep(self.pause)
-                series = await c.query(f"SELECT * FROM {q_ident(m)} WHERE time > now() - {window} "
-                                       f"GROUP BY * ORDER BY time DESC LIMIT 3", db)
+            await self._refresh_layout(c, now)
+            items = list(self.schema.items())
+            if self.cursor == 0 or self.pass_window is None or self.cursor > len(items):
+                self.cursor = 0
+                self.pass_window = self.first_window(now) if not self.passes else WINDOW
+                self.pass_started = time.monotonic()
+            in_a_row = 0
+            while self.cursor < len(items):
+                (db, m), s = items[self.cursor]
+                sk = self.skip.get(m)
+                if sk and now < sk["until"]:
+                    self.cursor += 1
+                    continue
+                try:
+                    series = await self._q(c, f"SELECT * FROM {q_ident(m)} WHERE time > now() - {self.pass_window} "
+                                              f"GROUP BY * ORDER BY time DESC LIMIT 3", db)
+                except InfluxQueryError as e:
+                    n = (sk or {}).get("n", 0) + 1
+                    self.skip[m] = {"until": now + min(SKIP_S * 2 ** (n - 1), SKIP_MAX_S), "n": n}
+                    self.cursor += 1
+                    in_a_row += 1
+                    if in_a_row >= STOP_AFTER:
+                        raise InfluxError(f"{in_a_row} tables in a row refused - stopped, going on in "
+                                          f"{BACKOFF_S / 60:.0f} min ({str(e)[:120]})") from None
+                    continue
+                in_a_row = 0
+                self.skip.pop(m, None)
                 for ser in series:
                     self._merge(db, m, s, ser)
+                self.cursor += 1
         self._expire(now)
         self.passes += 1
-        self.pass_s = round(time.monotonic() - t0, 1)
+        self.pass_s = round(time.monotonic() - (self.pass_started or time.monotonic()), 1)
+        self.cursor, self.pass_window = 0, None
         self.error, self.last_ok = None, now
 
     def _merge(self, db: str, m: str, s: dict, ser: dict) -> None:
@@ -195,17 +264,46 @@ class MobiusExplorer:
         site = {k: r for k, r in self.site_rows.items() if now - r["t"] <= KEEP_S}
         self.site_rows = dict(sorted(site.items(), key=lambda kv: -kv[1]["t"])[:MAX_ROWS])
 
-    async def _layout(self, c: InfluxClient) -> dict[tuple[str, str], dict]:
+    async def _refresh_layout(self, c: InfluxClient, now: float) -> None:
+        """1.7.2: SHOW MEASUREMENTS every SCHEMA_EVERY_S; a table's layout looked up only when it is new, or for all
+        of them every LAYOUT_FULL_S. A pass going on starts again when the list of tables changed."""
+        if self.schema and now - self.schema_at < SCHEMA_EVERY_S:
+            return
+        full = now - self.layout_at >= LAYOUT_FULL_S
+        before = list(self.schema)
+        self.schema = await self._layout(c, full)
+        self.schema_at = now
+        if full:
+            self.layout_at = now
+        if list(self.schema) != before:
+            self.cursor, self.pass_window = 0, None
+
+    async def _layout(self, c: InfluxClient, full: bool = True) -> dict[tuple[str, str], dict]:
         await c.ping()                                              # its version: 3.x gets time limits
         out: dict[tuple[str, str], dict] = {}
+        in_a_row = 0
         for db in [await find_database(c, self.mapped)]:            # the same database the readers use
-            ms = [v[0] for s in await c.query("SHOW MEASUREMENTS", db) for v in s.get("values") or []]
+            ms = [v[0] for s in await self._q(c, "SHOW MEASUREMENTS", db) for v in s.get("values") or []]
             ms = [m for m in ms if m in self.mapped] + [m for m in ms if m not in self.mapped]     # the mapped first
             for m in ms[:MAX_MEASUREMENTS]:
-                fields = [v[0] for s in await c.query(f"SHOW FIELD KEYS FROM {q_ident(m)}", db) for v in s.get("values") or []]
-                tags = [v[0] for s in await c.query(f"SHOW TAG KEYS FROM {q_ident(m)}", db) for v in s.get("values") or []]
-                out[(db, m)] = {"fields": [f for f in fields if not SECRET_LIKE.search(f)], "tags": tags,
-                                "who": await self._who(c, db, m, tags)}
+                old = self.schema.get((db, m))
+                if old is not None and not full:                    # 1.7.2: known - its layout as it was
+                    out[(db, m)] = old
+                    continue
+                try:
+                    fields = [v[0] for s in await self._q(c, f"SHOW FIELD KEYS FROM {q_ident(m)}", db)
+                              for v in s.get("values") or []]
+                    tags = [v[0] for s in await self._q(c, f"SHOW TAG KEYS FROM {q_ident(m)}", db)
+                            for v in s.get("values") or []]
+                    out[(db, m)] = {"fields": [f for f in fields if not SECRET_LIKE.search(f)], "tags": tags,
+                                    "who": await self._who(c, db, m, tags)}
+                    in_a_row = 0
+                except InfluxQueryError:                            # 1.7.2: this table only - kept as it was, if known
+                    if old is not None:
+                        out[(db, m)] = old
+                    in_a_row += 1
+                    if in_a_row >= STOP_AFTER:
+                        raise
         return out
 
     async def _who(self, c: InfluxClient, db: str, m: str, tags: list[str]) -> str | None:
@@ -215,7 +313,7 @@ class MobiusExplorer:
         where = f" WHERE time > now() - {TAG_WINDOW}" if c.v3 else ""     # InfluxDB 3: never over all time
         tags = [k for k in tags if not PEOPLE_LIKE.search(k)]               # a user name is not a vehicle
         for k in tags[:12]:
-            vals = [v[1] for s in await c.query(f"SHOW TAG VALUES FROM {q_ident(m)} WITH KEY = {q_ident(k)}{where} LIMIT 500", db)
+            vals = [v[1] for s in await self._q(c, f"SHOW TAG VALUES FROM {q_ident(m)} WITH KEY = {q_ident(k)}{where} LIMIT 500", db)
                     for v in s.get("values") or [] if len(v) > 1]
             n = sum(1 for v in vals if norm(v) in self.names)
             if n > hits:
@@ -332,9 +430,63 @@ class MobiusExplorer:
                 "unmatched": sorted((_public(u) for u in self.unmatched.values()), key=lambda u: -u["t"]),
                 "site": self.site}
 
-    def report(self) -> dict:
+    def report(self, now: float | None = None) -> dict:
         """For the problem report: counts only - no names of what Mobius sends, no values."""
+        now = time.time() if now is None else now
         return {"error": self.error, "last_ok": self.last_ok, "measurements": len(self.schema),
                 "groups_matched": len(self.kept), "values": sum(len(k) for k in self.kept.values()),
                 "not_in_inventory": len(self.unmatched), "site_wide_values": len(self.site_rows),
-                "pass_s": self.pass_s}
+                "pass_s": self.pass_s, "skipped": sum(1 for s in self.skip.values() if now < s["until"]),
+                "progress": f"{self.cursor}/{len(self.schema)}" if self.cursor else None,
+                "from_saved": self.saved_at is not None}
+
+    # -- 1.7.2: what it learned, kept across restarts ------------------------------------------
+    def _state(self, now: float) -> dict:
+        return {"version": STATE_VERSION, "url": self.url, "saved_at": now,
+                "schema_at": self.schema_at, "layout_at": self.layout_at,
+                "schema": [[db, m, s] for (db, m), s in self.schema.items()],
+                "kept": {gid: list(k.values()) for gid, k in self.kept.items()},
+                "positions": {gid: list(p) for gid, p in self.positions.items()},
+                "unmatched": {k: {**{x: y for x, y in u.items() if x != "_keys"}, "keys": sorted(u["_keys"])}
+                              for k, u in self.unmatched.items()},
+                "site_rows": list(self.site_rows.values()), "skip": self.skip}
+
+    async def save(self, force: bool = False) -> None:
+        """After a pass (a stopped one too), at most every SAVE_EVERY_S - written in a thread. Never in a log or report."""
+        now = time.time()
+        if not self.state_path or not self.schema or (not force and now - self.written_at < SAVE_EVERY_S):
+            return
+        try:
+            await asyncio.to_thread(write_json_atomic, self.state_path, self._state(now))
+            self.written_at = now
+        except (OSError, TypeError, ValueError) as e:
+            log.warning("Mobius explorer: what it learned not saved (%s)", e)
+
+    def _load(self) -> None:
+        import json
+        if not self.state_path or not self.state_path.is_file():
+            return
+        try:
+            d = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if d.get("version") != STATE_VERSION or d.get("url") != self.url:
+                log.info("Mobius explorer: the saved state is for another InfluxDB - not used")
+                return
+            saved = float(d["saved_at"])
+            if time.time() - saved > KEEP_S:
+                return
+            schema = {(db, m): s for db, m, s in d["schema"]}
+            kept = {gid: {(r["m"], r["f"]): r for r in rows} for gid, rows in d["kept"].items()}
+            positions = {gid: (float(p[0]), float(p[1]), float(p[2])) for gid, p in d["positions"].items()}
+            unmatched = {}
+            for k, u in d["unmatched"].items():
+                keys = {(a, b) for a, b in u.pop("keys", [])}
+                unmatched[k] = {**u, "_keys": keys}
+            site = {(r["m"], r["f"]): r for r in d["site_rows"]}
+            skip = {m: {"until": float(s["until"]), "n": int(s["n"])} for m, s in (d.get("skip") or {}).items()}
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+            log.warning("Mobius explorer: the saved state could not be read (%s) - starting afresh", e)
+            return
+        self.schema, self.kept, self.positions, self.unmatched, self.site_rows, self.skip = (
+            schema, kept, positions, unmatched, site, skip)
+        self.schema_at, self.layout_at = float(d.get("schema_at", -1e18)), float(d.get("layout_at", -1e18))
+        self.saved_at = saved

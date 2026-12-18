@@ -7,6 +7,20 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.7.2", "2026-12-18", [
+        "Gentler on the Mobius server: the Mobius explorer (Mobius → Everything) asks at most 4 questions a second "
+        "and starts a round at most every 5 minutes. After a restart it looks back an hour at most (was a day), "
+        "and only to when it last saved what it had learned - the tables' layout and the values it keeps are kept "
+        "on the server across restarts, and only new tables are looked up (all of them once a day). A table Mobius "
+        "can't answer is left out for 30 minutes (longer if it keeps failing) and the round goes on; if Mobius "
+        "refuses three in a row or can't be reached, the round stops and the next one goes on from there. The VCU "
+        "settings ask for the last day after the first week's read.",
+        "User names are no longer masked in the logs and reports - a login's user name that is also a word in device "
+        "names (an SNMP user named after the radio, say) turned that word into \"*****\" everywhere. Passwords, keys "
+        "and communities are still masked, and so is a user name that is an email address.",
+        "RTK correction age warns only when it stays at 5 s or more for 30 s - an age moving between 4 and 5 s no "
+        "longer turns a vehicle Warning and OK every check.",
+    ]),
     ("1.7.1", "2026-12-18", [
         "A device that answers but can't be read (for example a Rajant without its SNMP login) stays Warning "
         "instead of going OK and back to Warning every few seconds - it turns Warning once, 5 minutes after its first "
