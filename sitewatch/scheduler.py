@@ -81,8 +81,23 @@ class Scheduler:
             self.pollers.remove(p)
             self._due.pop(id(p), None)
             self._last.pop(id(p), None)
+            self._close(p)
         self._poller_of = {cid: p for cid, p in self._poller_of.items() if cid in keep}
         return len(gone)
+
+    @staticmethod
+    def _close(p) -> None:
+        """1.6.0: a poller with its own connection (the All-Stop's MQTT subscription) stops it."""
+        close = getattr(p, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                log.exception("closing the poller for %s failed", p.comp_ids)
+
+    def close_all(self) -> None:
+        for p in self.pollers:
+            self._close(p)
 
     async def _poll(self, p, now: float) -> list[CompResult]:
         try:

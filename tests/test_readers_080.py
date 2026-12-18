@@ -210,7 +210,7 @@ def test_openwrt_extend_script_output():
     m, info = _m(first[0]), first[1]
     assert (m["cell_rsrp_dbm"], m["cell_rsrq_db"], m["cell_sinr_db"], m["cell_rssi_dbm"], m["cell_connected"]) == (-101, -12, 8.5, -77, 1)
     assert info == {"hostname": "dev", "description": "OpenWrt 24.10", "operator": "Verizon Wireless", "technology": "lte",
-                    "registration": "registered"}
+                    "registration": "registered", "firmware": "OpenWrt 24.10"}     # 1.6.0: the release from the description
     (bare,), _ = asyncio.run(_read(_std(b"OpenWrt"), "cell_openwrt"))
     assert "not set up" in bare[1]["cell"]
 
@@ -303,7 +303,7 @@ def test_starlink_dish_status_through_the_nat():
                      "starlink_down_bps": 2500000.0, "starlink_up_bps": 400000.0, "starlink_alerts": 1.0,
                      "starlink_pop_latency_ms": 33.5, "uptime_s": 86400.0}
     assert info == {"dish_alerts": "thermal throttle", "dish_notices": "heating", "dish_hardware": "rev3_proto2",
-                    "dish_software": "2026.09.1.mr1", "dish_ethernet": "1000 Mbit/s", "dish_snr": "above the noise floor"}
+                    "firmware": "2026.09.1.mr1", "dish_ethernet": "1000 Mbit/s", "dish_snr": "above the noise floor"}
     assert _m(m2)["starlink_state"] == 0.0 and info2["dish_outage"] == "outage (cause 6)"
 
 

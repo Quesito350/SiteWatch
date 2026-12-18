@@ -126,6 +126,7 @@ class Runtime:
         self.pipeline = Pipeline(self.inv, self.rules, self.tsdb, self.events)
         if self.mobius_vehicles is not None:                # 1.5.0: an All-Stop card made from the VCUs' settings
             self.pipeline.auto_broker = lambda cid: cid in self.mobius_vehicles.broker_cards
+        self.pipeline.scan_extra = lambda: tuple(self.settings_state.get("discovery_ranges") or ())   # 1.6.0: site networks
         self.history = History(self.inv, self.rules, self.tsdb, self.events)
         tz = self.pipeline.tz
         self.updates = UpdateManager(Path(s.data_dir), s.deploy, tz, self.settings_state, self.events)
@@ -167,6 +168,8 @@ class Runtime:
             if self.fleet is not None:
                 self.tasks.append(asyncio.create_task(self._track_vehicles()))
                 self.tasks.append(asyncio.create_task(self._vehicles_from_mobius()))
+            elif self.mobius_vehicles is not None:    # 1.6.0: groov RIOs on an All-Stop broker, without Mobius too
+                self.tasks.append(asyncio.create_task(self._rios_from_allstop()))
             if self.inv.data.celona.customer_id:      # 1.4.0: Celona APs and Edge nodes, cards and pins by themselves
                 self.tasks.append(asyncio.create_task(self._cells_from_celona()))
             if self.inv.data.mobius.influx_url:       # everything else Mobius has, for the pages
@@ -210,6 +213,8 @@ class Runtime:
                     p = self.scheduler.poller_of(cid)
                     if p is not None and hasattr(p, "retarget"):
                         p.retarget(c.host)
+                    if hasattr(getattr(p, "reader", None), "set_host"):    # 1.6.0: the All-Stop's MQTT follows
+                        p.reader.set_host(c.host)
                 if c.type == "allstop" and cid in old.comps:      # 1.5.0: its second addresses changed
                     also = (c.model_extra or {}).get("also_at")
                     if also != (old.comps[cid].model_extra or {}).get("also_at"):
@@ -290,13 +295,33 @@ class Runtime:
                     self.inv, lambda cid: self.pipeline.state[cid].info if cid in self.pipeline.state else {})
                 for text in same:
                     self.events.add_system_event(time.time(), "allstop", text)
-                if not (changed or same):
+                rios = self._find_rios()                             # 1.6.0: a groov RIO on a broker: its card
+                if not (changed or same or rios):
                     continue
                 self._rebuild()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - never stop over one bad vehicle
                 log.exception("vehicles from Mobius not updated")
+
+    def _find_rios(self) -> list[str]:
+        lines = self.mobius_vehicles.find_rios(
+            self.inv, lambda cid: self.pipeline.state[cid].info if cid in self.pipeline.state else {})
+        for text in lines:
+            self.events.add_system_event(time.time(), "allstop", text)
+        return lines
+
+    async def _rios_from_allstop(self) -> None:
+        """1.6.0: on a site without Mobius, the groov RIOs on an All-Stop broker every VEHICLES_EVERY_S."""
+        while True:
+            await asyncio.sleep(VEHICLES_EVERY_S)
+            try:
+                if self._find_rios():
+                    self._rebuild()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("groov RIOs not updated")
 
     def _rebuild(self) -> None:
         """The inventory built again (Mobius's vehicles, Celona's APs) and swapped in, one Events line per change."""
@@ -380,6 +405,8 @@ class Runtime:
                                    "are left out. Admin → Server speed finds what slows it."))
 
     async def stop(self) -> None:
+        if self.scheduler is not None:              # 1.6.0: the All-Stop's MQTT subscriptions say goodbye
+            self.scheduler.close_all()
         for t in self.tasks:
             t.cancel()
         for t in self.tasks:

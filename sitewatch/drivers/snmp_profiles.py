@@ -11,11 +11,16 @@ Vendor values, from the vendor MIB files (0.8.0) - only OID numbers and our name
     vehicle routers (1.4.0)          HOST-RESOURCES CPU / RAM, WAN traffic by interface name; MikroTik
                                      (enterprise 14988) voltage, temperature, RouterOS version, LTE;
                                      Westermo (enterprise 16177) from sysDescr
+    1.6.0: one `firmware` text per device - a Rajant's from its description ("<name> 11.31.1 FE1-2255X-..."),
+    RouterOS (+ RouterBOOT, mtxrFirmwareVersion / ...UpgradeVersion) or WeOS on a router, ALEOS on a Sierra, RouterOS
+    on a MikroTik LTE modem; a router's default route (IP-FORWARD-MIB inetCidrRouteTable, else ipCidrRouteTable,
+    else ipRouteTable) and its interface's address (IP-MIB ipAddrTable) -> wan_gateway / wan_route_if / wan_address
 A vendor part that fails leaves the standard values in place (info.vendor_error says why).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 
@@ -155,7 +160,51 @@ async def read(client: SnmpClient, ctype: str, state: dict, now: float) -> tuple
         else:
             metrics.extend(vm)
             info.update(vi)
+    await _firmware(client, ctype, info)
     return metrics, info
+
+
+# -- 1.6.0: one `firmware` text per device -----------------------------------------------------
+_RAJANT_FW = re.compile(r"(?:^|\s)(\d{1,3}\.\d{1,3}\.\d{1,3}(?:\.\d+)?)\s+([A-Za-z]{2,4}\d*-[0-9A-Za-z]+)(?:-\d+)?(?=\s|$)")
+_VERSION = re.compile(r"(?:^|\s)v?(\d{1,3}\.\d{1,3}\.\d{1,3}(?:\.\d+)?)(?=\s|$)")
+
+
+def rajant_firmware(descr: str | None) -> tuple[str | None, str | None]:
+    """A Rajant's firmware and model from its SNMP description: "<name> 11.31.1 FE1-2255X-<serial> <mesh name>"
+    -> ("11.31.1", "FE1-2255X"). The name may hold spaces and numbers, so the last version + model pair counts."""
+    text = str(descr or "")
+    hits = list(_RAJANT_FW.finditer(text))
+    if hits:
+        return hits[-1].group(1), hits[-1].group(2).upper()
+    plain = list(_VERSION.finditer(text))
+    return (plain[-1].group(1) if plain else None), None
+
+
+async def _firmware(client: SnmpClient, ctype: str, info: dict) -> None:
+    """The device's firmware, where its vendor part didn't name it: a Rajant's from its description, a MikroTik
+    LTE modem's RouterOS, an OpenWrt release from the description."""
+    if info.get("firmware"):
+        return
+    descr = info.get("description") or ""
+    if ctype == "rajant":
+        fw, model = rajant_firmware(descr)
+        if fw:
+            info["firmware"] = fw
+        if model:
+            info.setdefault("model", model)
+    elif ctype == "cell_mikrotik":
+        try:
+            ver = _text((await client.get([MT_VERSION])).get(MT_VERSION))
+        except SnmpError:
+            ver = None
+        if ver:
+            info["firmware"] = f"RouterOS {ver}"
+    elif ctype == "cell_sierra" and info.get("aleos_version"):
+        info["firmware"] = f"ALEOS {info.pop('aleos_version')}"
+    elif ctype == "cell_openwrt":
+        m = re.search(r"OpenWrt\s+(\d+\.\d+(?:\.\d+)?(?:-rc\d+)?)", descr)
+        if m:
+            info["firmware"] = f"OpenWrt {m.group(1)}"
 
 
 async def _traffic(client: SnmpClient, types: dict, oper: dict, state: dict, now: float) -> list[Metric]:
@@ -293,6 +342,8 @@ MT_VOLT = MIKROTIK + ".1.1.3.8.0"             # mtxrHlVoltage, dV
 MT_TEMP = MIKROTIK + ".1.1.3.10.0"            # mtxrHlTemperature, d°C
 MT_CPU_TEMP = MIKROTIK + ".1.1.3.11.0"        # mtxrHlProcessorTemperature, d°C
 MT_VERSION = MIKROTIK + ".1.1.4.4.0"          # mtxrLicVersion
+MT_BOOT = MIKROTIK + ".1.1.7.4.0"             # 1.6.0: mtxrFirmwareVersion (RouterBOOT)
+MT_BOOT_UP = MIKROTIK + ".1.1.7.7.0"          # 1.6.0: mtxrFirmwareUpgradeVersion (what an upgrade would install)
 WAN_NAMES = ("wanbridge", "vlan1000", "vlan1001")   # the Router Config Tool's WAN interfaces (MikroTik / Westermo)
 
 
@@ -336,7 +387,7 @@ async def _router(client: SnmpClient, state: dict, now: float) -> tuple[list[Met
             metrics += [Metric("wan_rx_bps", r * 8), Metric("wan_tx_bps", t * 8)]
         info["wan_interface"] = ", ".join(names[i] for i in wan)
     if make == "MikroTik":
-        mt = await client.get([MT_VOLT, MT_TEMP, MT_CPU_TEMP, MT_VERSION])
+        mt = await client.get([MT_VOLT, MT_TEMP, MT_CPU_TEMP, MT_VERSION, MT_BOOT, MT_BOOT_UP])
         volt = _scaled(mt.get(MT_VOLT), 10.0, 5.0, 60.0)
         temp = _scaled(mt.get(MT_TEMP), 10.0, -40.0, 120.0) or _scaled(mt.get(MT_CPU_TEMP), 10.0, -40.0, 120.0)
         if volt is not None:
@@ -347,7 +398,11 @@ async def _router(client: SnmpClient, state: dict, now: float) -> tuple[list[Met
         info["router"] = f"MikroTik {board}".strip()
         ver = _text(mt.get(MT_VERSION))
         if ver:
-            info["software"] = f"RouterOS {ver}"
+            info["firmware"] = f"RouterOS {ver}"           # 1.6.0: was `software`
+        boot, up = _text(mt.get(MT_BOOT)), _text(mt.get(MT_BOOT_UP))
+        if boot:
+            info["routerboot"] = boot if not up or up == boot else \
+                f"{boot} - {up} can be installed (System → RouterBOARD → Upgrade, then a reboot)"
         try:                                         # an LTE modem in the router: its signal (cellular.py)
             cm, ci = await cellular.mikrotik(client, state, now)
         except SnmpError:
@@ -362,8 +417,80 @@ async def _router(client: SnmpClient, state: dict, now: float) -> tuple[list[Met
         info["router"] = first[:60] or "Router"
         m = re.search(r"WeOS[ -]?v?(\d+(?:\.\d+)+)", descr)
         if m:
-            info["software"] = f"WeOS {m.group(1)}"
+            info["firmware"] = f"WeOS {m.group(1)}"             # 1.6.0: was `software`
+    try:
+        info.update(await default_route(client, names))      # 1.6.0: the link it uses (vehicle_link.py)
+    except SnmpError:
+        pass
     return metrics, info
+
+
+# -- 1.6.0: the router's default route - which link the vehicle uses (vehicle_link.py names it) --------------
+IP_ADDR = "1.3.6.1.2.1.4.20.1"          # ipAddrTable, indexed by the address: .2 ifIndex .3 netmask
+INET_ROUTE = "1.3.6.1.2.1.4.24.7.1"     # inetCidrRouteTable: .7 ifIndex .12 metric1
+CIDR_ROUTE = "1.3.6.1.2.1.4.24.4.1"     # ipCidrRouteTable, index dest.mask.tos.nexthop: .5 ifIndex .11 metric1
+OLD_ROUTE = "1.3.6.1.2.1.4.21.1"        # ipRouteTable, index dest: .2 ifIndex .3 metric1 .7 next hop
+_V4_DEFAULT = "1.4.0.0.0.0.0"           # inetCidrRouteTable: ipv4(1), 4 bytes, 0.0.0.0, prefix length 0
+
+
+async def _column(client: SnmpClient, base: str) -> dict[str, object]:
+    return {_index(o, base): v for o, v in await client.walk(base, max_rows=50)}
+
+
+def _inet_hop(suffix: str) -> str | None:
+    """The next hop from the rest of an inetCidrRouteTable index: policy (an OID: its length, then its numbers),
+    next hop type, next hop length, next hop."""
+    try:
+        p = [int(x) for x in suffix.split(".") if x != ""]
+        rest = p[1 + p[0]:]
+        if rest[0] == 1 and rest[1] == 4:
+            return ".".join(str(x) for x in rest[2:6])
+    except (ValueError, IndexError):
+        return None
+    return None
+
+
+async def _default_routes(client: SnmpClient) -> list[tuple[int, str, int]]:
+    """(metric, next hop, ifIndex) of each IPv4 default route, from whichever route table the router answers."""
+    base = f"{INET_ROUTE}.7.{_V4_DEFAULT}"
+    ifs = await _column(client, base)
+    if ifs:
+        mets = await _column(client, f"{INET_ROUTE}.12.{_V4_DEFAULT}")
+        return [(mets.get(k) if isinstance(mets.get(k), int) else 0, hop, v)
+                for k, v in ifs.items() if isinstance(v, int) and (hop := _inet_hop(k))]
+    base = f"{CIDR_ROUTE}.5.0.0.0.0.0.0.0.0"
+    ifs = await _column(client, base)
+    if ifs:
+        mets = await _column(client, f"{CIDR_ROUTE}.11.0.0.0.0.0.0.0.0")
+        return [(mets.get(k) if isinstance(mets.get(k), int) else 0, ".".join(k.split(".")[-4:]), v)
+                for k, v in ifs.items() if isinstance(v, int) and len(k.split(".")) == 5]
+    got = await client.get([f"{OLD_ROUTE}.7.0.0.0.0", f"{OLD_ROUTE}.2.0.0.0.0", f"{OLD_ROUTE}.3.0.0.0.0"])
+    hop, ifi = got.get(f"{OLD_ROUTE}.7.0.0.0.0"), got.get(f"{OLD_ROUTE}.2.0.0.0.0")
+    met = got.get(f"{OLD_ROUTE}.3.0.0.0.0")
+    return [(met if isinstance(met, int) else 0, str(hop), ifi)] if isinstance(hop, str) and isinstance(ifi, int) else []
+
+
+async def default_route(client: SnmpClient, names: dict[str, str]) -> dict:
+    """info `wan_gateway` (the default route's next hop, the lowest metric), `wan_route_if` (its interface's name)
+    and `wan_address` (that interface's address/prefix). {} when the router has no default route to show."""
+    routes = [r for r in await _default_routes(client) if r[1] and r[1] != "0.0.0.0"]
+    if not routes:
+        return {}
+    _metric, gw, ifi = min(routes, key=lambda r: (r[0], r[1]))
+    out = {"wan_gateway": gw}
+    if names.get(str(ifi)):
+        out["wan_route_if"] = names[str(ifi)]
+    owners = await _column(client, f"{IP_ADDR}.2")
+    for addr, idx in owners.items():
+        if idx == ifi and not addr.startswith("127."):
+            mask = (await client.get([f"{IP_ADDR}.3.{addr}"])).get(f"{IP_ADDR}.3.{addr}")
+            try:
+                prefix = ipaddress.IPv4Network(f"0.0.0.0/{mask}").prefixlen if isinstance(mask, str) else 32
+            except ValueError:
+                prefix = 32
+            out["wan_address"] = f"{addr}/{prefix}"
+            break
+    return out
 
 
 def _duration(s: int) -> str:

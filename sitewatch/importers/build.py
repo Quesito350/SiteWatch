@@ -24,7 +24,8 @@ TACHYON_MODEL = "TNA-303X"          # from the post-install material inventory
 DEFAULT_TZ = "America/Denver"
 DEFAULT_LAT, DEFAULT_LON = 40.76, -111.89      # Salt Lake City
 # ports checked in live mode, by type (the service the device is there for)
-TYPE_CHECKS = {"mobius_server": ["tcp:18080"], "influxdb": ["tcp:8086"], "gnss_base": ["tcp:2101"]}
+TYPE_CHECKS = {"mobius_server": ["tcp:18080"], "influxdb": ["tcp:8086"], "gnss_base": ["tcp:2101"],
+               "groov_rio": ["tcp:443"]}           # 1.6.0: groov Manage
 # login names per device type - values are typed on the server into secrets.env, never stored here
 TYPE_DEFAULTS = {
     "rajant": {"snmp_version": "3", "snmp_user_ref": "RAJANT_SNMP_USER", "snmp_auth_ref": "RAJANT_SNMP_AUTH",

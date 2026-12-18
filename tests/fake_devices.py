@@ -31,6 +31,8 @@ def _value(tag: int, v) -> bytes:
         return S.tlv(S.OCTETS, v if isinstance(v, bytes) else str(v).encode())
     if tag == S.OID:
         return S.enc_oid(str(v))
+    if tag == S.IPADDR:                       # 1.6.0: a route's next hop, an interface's netmask
+        return S.tlv(S.IPADDR, bytes(int(x) for x in str(v).split(".")))
     return S.tlv(tag, b"")
 
 

@@ -61,7 +61,7 @@ MT_LTE_RSRP = "1.3.6.1.4.1.14988.1.1.16.1.1.4"
 ROLE_LABEL = {"mobius_server": "Mobius server", "influxdb": "InfluxDB", "gnss_base": "NTRIP caster (GNSS base)",
               "victron_cerbo": "Cerbo GX", "rajant": "Rajant", "tachyon": "Tachyon", "mikrotik": "MikroTik router",
               "cell_modem": "cell modem", "westermo": "Westermo", "airmax": "Ubiquiti airMAX", "switch": "switch",
-              "allstop": "All-Stop broker (EMQX)", "host": "network device"}
+              "allstop": "All-Stop broker (EMQX)", "groov_rio": "groov RIO", "host": "network device"}
 
 
 class ScanError(ValueError):
@@ -77,6 +77,7 @@ class Ports:
     snmp: int = 161
     netbios: int = 137
     allstop: int = 18083                 # 1.5.0: EMQX's dashboard/API port (All-Stop broker)
+    groov: int = 443                     # 1.6.0: groov Manage (groov RIO), HTTPS
     extra: tuple[int, ...] = (22, 80, 443)
     alive_extra: tuple[int, ...] = (3389, 445, 22, 443, 80, 5985)     # tried when ping and the Mobius ports are silent
 
@@ -313,6 +314,8 @@ class Scanner:
     async def _identify(self, a: str, open_: set[int]) -> Found:
         f = Found(a)
         more = [self.ports.ntrip, self.ports.modbus, self.ports.allstop, *self.ports.extra]
+        if self.ports.groov not in more:
+            more.append(self.ports.groov)
         states = await asyncio.gather(*(tcp_check(a, p, self.timeout) for p in more))
         open_ |= {p for p, (st, _ms) in zip(more, states) if st == "open"}
         f.ports = sorted(open_)
@@ -332,6 +335,9 @@ class Scanner:
         if self.ports.allstop in open_ and await self._emqx(a):
             f.roles.append("allstop")
             f.how.append(f"EMQX on port {self.ports.allstop} (All-Stop broker)")
+        if self.ports.groov in open_ and await self._groov(a):   # 1.6.0: the All-Stop's base E-stop box
+            f.roles.append("groov_rio")
+            f.how.append(f"groov Manage's health check on port {self.ports.groov} (groov RIO)")
         await self._snmp(a, f)
         nb = parse_netbios(await udp_ask(a, self.ports.netbios, netbios_request(0x4E47), self.timeout) or b"")
         if nb:
@@ -358,6 +364,20 @@ class Scanner:
         except httpx.HTTPError:
             return False
         return r.status_code == 200 and "emqx" in r.text[:2000].lower()
+
+    async def _groov(self, a: str) -> bool:
+        """1.6.0: groov Manage's health check answers without a login and its I/O asks for one - a web server that
+        answers every path doesn't pass. Its own certificate isn't checked (drivers/groov.py)."""
+        from .drivers.groov import P_HEALTH, P_INFO, _tls
+        try:
+            async with httpclient.client(timeout=self.timeout + 1, verify=_tls()) as c:
+                r = await c.get(f"https://{a}:{self.ports.groov}{P_HEALTH}")
+                if r.status_code != 200:
+                    return False
+                r2 = await c.get(f"https://{a}:{self.ports.groov}{P_INFO}")
+        except httpx.HTTPError:
+            return False
+        return r2.status_code in (401, 403)
 
     async def _ntrip(self, a: str) -> bool:
         try:
@@ -521,7 +541,8 @@ def match(found: list[Found], inv, learned: dict | None = None) -> list[dict]:
 def _same_kind(inv_type: str, role: str) -> bool:
     if inv_type == role:
         return True
-    pairs = {("mikrotik", "cell_modem"), ("cell_modem", "mikrotik"), ("host", "switch"), ("switch", "host")}
+    pairs = {("mikrotik", "cell_modem"), ("cell_modem", "mikrotik"), ("host", "switch"), ("switch", "host"),
+             ("estop", "groov_rio")}           # 1.6.0: a base E-stop pinged at a groov RIO's address
     return (inv_type, role) in pairs or inv_type == "host" or role == "host"
 
 

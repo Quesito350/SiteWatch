@@ -67,7 +67,7 @@ def test_a_mikrotik_router():
     assert m["router_cpu_pct"] == 15.0 and m["router_mem_used_pct"] == 36.0
     assert m["wan_rx_bps"] == 100_000.0 and m["wan_tx_bps"] == 200_000.0          # WANbridge only
     assert m["router_supply_v"] == 13.9 and m["router_temp_c"] == 45.5             # no board sensor: the CPU's
-    assert info["router"] == "MikroTik RB941-2nD" and info["software"] == "RouterOS 7.23.5"
+    assert info["router"] == "MikroTik RB941-2nD" and info["firmware"] == "RouterOS 7.23.5"
     assert info["wan_interface"] == "WANbridge" and m["uptime_s"] == 3600.0
 
 
@@ -75,7 +75,7 @@ def test_a_westermo_router():
     m, info = _two_reads(westermo)
     assert m["wan_rx_bps"] == 200_000.0 and m["wan_tx_bps"] == 400_000.0          # both WAN VLANs
     assert "router_temp_c" not in m and "router_supply_v" not in m
-    assert info["router"] == "Westermo Viper-212A-T4G" and info["software"] == "WeOS 5.30.0"
+    assert info["router"] == "Westermo Viper-212A-T4G" and info["firmware"] == "WeOS 5.30.0"
     assert info["wan_interface"] == "vlan1000, vlan1001"
 
 

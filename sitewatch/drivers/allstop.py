@@ -9,9 +9,8 @@ dashboard (System → API Key) and typed into secrets.env as ALLSTOP_EMQX_KEY / 
 
 A client is a vehicle when its address is one of a vehicle's addresses in the inventory (its radio, its VCU, its
 IP from Mobius) or its client id or user name holds the vehicle's name or Mobius asset; base e-stops (groov RIO)
-and Ignition are told by their client id; the rest are other clients. The RUN / STOP state is not read (that
-needs an MQTT login). The API not answering is Critical on the broker's card (rules: allstop_api_ok); a
-vehicle that isn't connected is no alarm - it may be parked.
+and Ignition are told by their client id; the rest are other clients. The API not answering is Critical on the
+broker's card (rules: allstop_api_ok); a vehicle that isn't connected is no alarm - it may be parked.
 
 1.3.0 - its licenses, read even before the EMQX key is in secrets.env:
     GET http://<host>:8088/data/status/trial     Ignition's trial state, no login (the deploy kit's own monitoring
@@ -29,12 +28,30 @@ that second address (the WireGuard one) with the vehicles that use it. Every ALS
 client list at each second address too: "same server", "not answering since", or a different server (twice in a row:
 the runtime gives it its own card again). The pipeline skips the connect / drop Events of a card that reads the same
 server as another one (pipeline.py `_allstop_main`).
+
+1.6.0 - the RUN / STOP state. With a read-only MQTT login (ALLSTOP_MQTT_USER / ALLSTOP_MQTT_PASSWORD, or the card's
+mqtt_user_ref / mqtt_password_ref; port 1883 or mqtt_port) the reader keeps one subscription to `asi/stop_cmd`
+(drivers/mqtt.py - it can't publish), started with the card's first read and closed when the card goes
+(Scheduler.prune -> close()). Ignition sends {"senderId", "command": run | stop | fail, "timeStamp" (ms)}: RUN once a
+second while all is well, STOP ten times when a button is pressed (then nothing until it is released), FAIL on a fault.
+Every message is seen as it comes (`StopState`), so a change has its exact time; each poll gives (`live`):
+
+    allstop_state 0  Unapplied   RUN within the last RUN_GAP_S
+                  1  APPLIED     STOP, no RUN since - red on the card and the bubbles, not an alarm
+                  2  FAIL        Critical
+                  3  No RUN      nothing for RUN_GAP_S after RUN, or since SiteWatch connected - Critical (VCUs stop)
+    no metric        not read: no login, login refused, or the port not reached (the reason in info)
+
+Changes are Events lines (`allstop_changes`, logged by the pipeline unless the card is a copy of another one). SiteWatch's
+own client ("sitewatch-...") is in the client list as kind "sitewatch", left out of the counts.
 """
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import hashlib
+import json
 import re
 import time
 
@@ -54,6 +71,11 @@ MAX_IDS = 500                           # 1.5.0: the fingerprint's size
 ALSO_EVERY_S = 600.0                    # 1.5.0: a second address (WireGuard) read again this often
 ALSO_PAGE = 100
 ESTOP = re.compile(r"rio|groov|e-?stop|base", re.IGNORECASE)
+TOPIC = "asi/stop_cmd"                  # 1.6.0: the All-Stop's command topic (deploy kit)
+MQTT_PORT = 1883
+DEFAULT_MQTT_USER_REF, DEFAULT_MQTT_PASSWORD_REF = "ALLSTOP_MQTT_USER", "ALLSTOP_MQTT_PASSWORD"
+RUN_GAP_S = 5.0                         # RUN comes once a second; none for this long = no heartbeat
+OWN_CLIENT = "sitewatch-"               # SiteWatch's own MQTT client id (drivers/mqtt.py client_id)
 IGNITION = re.compile(r"ignition|gateway|scada|allstop|all-stop", re.IGNORECASE)
 
 
@@ -107,6 +129,57 @@ class AllStopReader:
         # 1.5.0: the server's other addresses (the WireGuard one), from mobius_vehicles.py - read every ALSO_EVERY_S
         self.also = [a for a in (ex.get("also_at") or []) if isinstance(a, dict) and a.get("host")]
         self.also_state: dict[str, dict] = {}
+        # 1.6.0: the RUN / STOP state over MQTT
+        self.mqtt_user_ref = ex.get("mqtt_user_ref") or DEFAULT_MQTT_USER_REF
+        self.mqtt_password_ref = ex.get("mqtt_password_ref") or DEFAULT_MQTT_PASSWORD_REF
+        self.mqtt_port = int(ex.get("mqtt_port") or MQTT_PORT)
+        self.host = str(comp.host or "").split(":")[0]
+        self.stop = StopState()
+        self._sub_task: asyncio.Task | None = None
+        self._login: tuple | None = None
+        self.client_id: str | None = None
+
+    # -- 1.6.0: the RUN / STOP subscription --------------------------------------------------------
+    def mqtt_missing(self) -> list[str]:
+        return [r for r in (self.mqtt_user_ref, self.mqtt_password_ref) if not secret(r)]
+
+    def watch(self) -> None:
+        """Start (or restart, after secrets.env changed) the one subscription to asi/stop_cmd. Called on every read."""
+        from .mqtt import Subscriber, client_id
+        login = (secret(self.mqtt_user_ref), secret(self.mqtt_password_ref), self.host, self.mqtt_port)
+        running = self._sub_task is not None and not self._sub_task.done()
+        if running and login == self._login:
+            return
+        self.close()
+        missing = self.mqtt_missing()
+        if missing or not self.host:
+            self.stop.not_read(f"add {' and '.join(missing)} (a read-only EMQX user that may only subscribe to "
+                               f"{TOPIC}) to secrets.env" if missing else "the card has no address")
+            return
+        self._login = login
+        self.client_id = self.client_id or client_id()
+        self.stop.not_read("connecting")
+        sub = Subscriber(self.host, self.mqtt_port, TOPIC, self.client_id, login[0], login[1],
+                         self._on_message, self.stop.link)
+        self._sub_task = asyncio.get_running_loop().create_task(sub.run(), name=f"allstop-mqtt-{self.comp.id}")
+
+    def _on_message(self, topic: str, payload: bytes, t: float) -> None:
+        if topic == TOPIC:
+            self.stop.message(payload, t)
+
+    def set_host(self, host: str) -> None:
+        """The card's address changed (runtime.swap_inventory): the next read connects there."""
+        self.host = str(host or "").split(":")[0]
+
+    def close(self) -> None:
+        """Stop the subscription (the card left the inventory, or the server stops)."""
+        if self._sub_task is not None and not self._sub_task.done():
+            self._sub_task.cancel()
+        self._sub_task, self._login = None, None
+
+    def live(self) -> tuple[list[Metric], dict]:
+        """Each poll (drivers/device.py): the state now, and the changes since the last poll."""
+        return self.stop.report(time.time())
 
     def missing(self) -> list[str]:
         """Nothing blocks the read: the Ignition license needs no login (1.3.0). The key is for the clients list."""
@@ -139,8 +212,8 @@ class AllStopReader:
             if gid is None:
                 text = _norm(cid) + " " + _norm(user)
                 gid = next((g for n, g, _ in names if n in text), None)
-            kind = "vehicle" if gid else "estop" if ESTOP.search(cid + " " + user) else \
-                "ignition" if IGNITION.search(cid + " " + user) else "other"
+            kind = "sitewatch" if cid.startswith(OWN_CLIENT) else "vehicle" if gid else \
+                "estop" if ESTOP.search(cid + " " + user) else "ignition" if IGNITION.search(cid + " " + user) else "other"
             out.append({"client": cid[:80], "user": user[:40], "address": ip, "kind": kind, "vehicle": gid,
                         "vehicle_name": self.inv.groups[gid].name if gid else None,
                         "since": _epoch(c.get("connected_at")),
@@ -279,6 +352,7 @@ class AllStopReader:
         return self._also_rows()
 
     async def read(self, now: float) -> tuple[list[Metric], dict]:
+        self.watch()                                         # 1.6.0: RUN / STOP over MQTT
         lic, lic_info = await self.ignition_license()
         if self.key_missing():
             return lic, {**lic_info, "allstop_error": "", "allstop_clients": [], "allstop_vehicles": {},
@@ -309,15 +383,126 @@ class AllStopReader:
         for c in clients:
             if c["kind"] == "vehicle" and c["vehicle"] not in vehicles:
                 vehicles[c["vehicle"]] = {"name": c["vehicle_name"], "since": c["since"], "client": c["client"]}
-        metrics = [Metric("allstop_api_ok", 1.0), Metric("allstop_clients", float(len(clients))),
+        others = [c for c in clients if c["kind"] != "sitewatch"]             # 1.6.0: not SiteWatch's own client
+        metrics = [Metric("allstop_api_ok", 1.0), Metric("allstop_clients", float(len(others))),
                    Metric("allstop_vehicles", float(len(vehicles))),
                    Metric("allstop_estops", float(sum(1 for c in clients if c["kind"] == "estop")))]
         if rate is not None:
             metrics.append(Metric("allstop_msgs_per_min", round(rate, 1)))
-        order = {"vehicle": 0, "estop": 1, "ignition": 2, "other": 3}
+        order = {"vehicle": 0, "estop": 1, "ignition": 2, "other": 3, "sitewatch": 4}
         listed = sorted(clients, key=lambda c: (order[c["kind"]], c["vehicle_name"] or "", c["client"]))[:MAX_LISTED]
         return metrics + lic, {"allstop_vehicles": vehicles, "allstop_clients": listed, "allstop_error": "",
                                "allstop_note": "", "allstop_ids": ids, "allstop_also": also, **lic_info}
+
+
+class StopState:
+    """1.6.0: what Ignition sends on asi/stop_cmd, every message as it comes (exact times between the polls)."""
+
+    def __init__(self):
+        self.cmd: str | None = None             # run | stop | fail - the last command this session
+        self.since: float | None = None         # when it became that
+        self.last_at: float | None = None       # the last message
+        self.last_run: float | None = None
+        self.sender = ""
+        self.offset_ms: float | None = None     # this server's clock minus Ignition's time stamp
+        self.count = 0
+        self.bad = 0                            # messages on the topic that weren't an All-Stop command
+        self.up = False
+        self.up_since: float | None = None
+        self.why = "not started"
+        self.lost = False                       # "no RUN" logged, waiting for RUN again
+        self.changes: list[tuple[float, str, int]] = []
+
+    # -- from the subscriber -------------------------------------------------------------------------
+    def not_read(self, why: str) -> None:
+        self.up, self.why = False, why
+
+    def link(self, why: str, up: bool) -> None:
+        if up and not self.up:
+            self.up_since = time.time()
+            if self.cmd == "run":                   # back after a drop: a second for RUN to come again (a held STOP
+                self.last_run = self.up_since        # is silent, so it stays APPLIED)
+        self.up, self.why = up, why or ("connected" if up else "not connected")
+
+    def message(self, payload: bytes, t: float) -> None:
+        try:
+            m = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self.bad += 1
+            return
+        cmd = str(m.get("command") or "").strip().lower() if isinstance(m, dict) else ""
+        if cmd not in ("run", "stop", "fail"):
+            self.bad += 1
+            return
+        self.count += 1
+        self.last_at = t
+        self.sender = str(m.get("senderId") or "")[:40]
+        try:
+            self.offset_ms = round(t * 1000.0 - float(m.get("timeStamp")))
+        except (TypeError, ValueError):
+            self.offset_ms = None
+        prev, prev_since, was_lost = self.cmd, self.since, self.lost
+        if cmd == "run":
+            self.last_run, self.lost = t, False
+        if cmd != prev:
+            self.cmd, self.since = cmd, t
+            self._log_change(prev, prev_since, cmd, t)
+        if cmd == "run" and was_lost and prev in ("run", None):
+            self.changes.append((t, "All-Stop: RUN again - the heartbeat is back", 0))
+
+    def _log_change(self, prev, prev_since, cmd, t) -> None:
+        who = f" from {self.sender}" if self.sender else ""
+        if prev is None:                        # the first message of a session: its state, nothing changed
+            if cmd != "run":
+                self.changes.append((t, f"All-Stop {'APPLIED - STOP' if cmd == 'stop' else 'FAIL'}{who} "
+                                        "(the first message since SiteWatch connected)", 4 if cmd == "fail" else 0))
+        elif cmd == "stop":
+            self.changes.append((t, f"All-Stop APPLIED - STOP{who}", 0))
+        elif cmd == "fail":
+            self.changes.append((t, f"All-Stop FAIL{who}", 4))
+        elif prev == "stop":
+            self.changes.append((t, f"All-Stop released - RUN again after {_span(t - (prev_since or t))}", 0))
+        elif prev == "fail":
+            self.changes.append((t, "All-Stop: FAIL cleared - RUN again", 0))
+
+    # -- each poll -----------------------------------------------------------------------------------
+    def state(self, now: float) -> tuple[int | None, str]:
+        if not self.up:
+            return None, f"RUN / STOP not read - {self.why}"
+        if self.cmd == "stop":
+            return 1, f"APPLIED since {_clock(self.since)}"
+        if self.cmd == "fail":
+            return 2, f"FAIL since {_clock(self.since)}"
+        if self.cmd == "run":
+            gap = now - (self.last_run or now)
+            return (0, "Unapplied") if gap <= RUN_GAP_S else (3, f"No RUN for {_span(gap)}")
+        quiet = now - (self.up_since or now)
+        if quiet <= RUN_GAP_S:
+            return None, "Connected - waiting for the first message"
+        return 3, f"No RUN since SiteWatch connected {_span(quiet)} ago (a STOP held from before, or nothing sent)"
+
+    def report(self, now: float) -> tuple[list[Metric], dict]:
+        value, text = self.state(now)
+        if value == 3 and not self.lost:
+            self.lost = True
+            at = (self.last_run or self.up_since or now) + RUN_GAP_S
+            self.changes.append((min(at, now), f"All-Stop: no RUN for {RUN_GAP_S:.0f} s - the vehicles stop", 4))
+        info = {"allstop_state": text,
+                "allstop_run": {"state": value, "since": self.since, "last_at": self.last_at, "sender": self.sender,
+                                "offset_ms": self.offset_ms, "messages": self.count, "other_messages": self.bad,
+                                "connected": self.up, "connected_since": self.up_since if self.up else None,
+                                "why": "" if self.up else self.why}}
+        if self.changes:
+            info["allstop_changes"], self.changes = self.changes[-20:], []
+        return ([Metric("allstop_state", float(value))] if value is not None else []), info
+
+
+def _clock(t: float | None) -> str:
+    """13:02:11 - with the date once it is more than 20 hours ago ("Dec 2 13:02"): a STOP held over a weekend."""
+    if not t:
+        return "?"
+    d = dt.datetime.fromtimestamp(t)
+    return d.strftime("%H:%M:%S") if time.time() - t < 72_000 else f"{d:%b} {d.day} {d:%H:%M}"
 
 
 def _span(seconds: float) -> str:

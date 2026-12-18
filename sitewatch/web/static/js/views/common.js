@@ -1,6 +1,7 @@
 // Pieces shared by the detail pages: header, component table, chart sections, events list.
 
 import { get } from "../api.js";
+import { accessNow } from "../link.js";
 import { clear, h, setClass, setText } from "../dom.js";
 import { fmtAgo, fmtPct, fmtTime, fmtValue, fmtWhen, metricLevel, statusName, STATUS_LABEL, typeSpec } from "../fmt.js";
 import { badge, updateBadge } from "../status.js";
@@ -13,39 +14,25 @@ const RADIO = ["rajant", "cell_modem"];
 const ROUTER = ["mikrotik", "westermo", "vehicle_router"];
 
 // 1.3.0: a vehicle's network (catalog.NETWORKS) - set on its page by an admin or in devices.xlsx (Access), else the
-// device that is the link; null = not set (no longer "Rajant mesh" for a vehicle with no Rajant, e.g. on Starlink).
-export const NETWORKS = { rajant: "Rajant mesh", celona: "Celona private LTE", starlink: "Starlink", cell: "Cell modem" };
-const NET_SHORT = { rajant: "Mesh", celona: "LTE", starlink: "Starlink", cell: "Cell" };
-const SITE_NODES = { rajant: ["rajant"], celona: ["celona_ap", "celona_edge"] };
-const OWN_LINK = { starlink: ["starlink"], cell: ["cell_modem"] };
-export function vehicleNetwork(g) {
-  const a = String(g.access || "").toLowerCase();
-  if (NETWORKS[a]) return a;
-  const types = new Set(g.components.map((c) => c.type));
-  return types.has("rajant") ? "rajant" : types.has("cell_modem") ? "cell" : types.has("starlink") ? "starlink" : null;
-}
+// device that is the link; null = not set. 1.6.0: the link in use from the vehicle's router (link.js).
+export { NETWORKS, vehicleNetwork } from "../link.js";
 
-// Same chain as the server's History.path(), built from the inventory.
+// Same chain as the server's History.path(), built from the inventory. 1.6.0: the access hop follows the link in
+// use (link.js accessNow; the path refreshes it on every update).
 export function vehicleHops(gid) {
   const g = store.groups[gid];
-  const net = vehicleNetwork(g);
   const all = Object.values(store.comps);
   const hops = [];
   const server = all.find((c) => c.type === "mobius_server");
   if (server) hops.push({ key: "server", label: "Mobius Server", comp: server.id });
   const core = Object.values(store.groups).find((x) => x.tab === "infrastructure" && x.kind === "core");
   if (core) hops.push({ key: "core", label: "Site network", group: core.id });
-  let own = null;
-  if (SITE_NODES[net]) {
-    hops.push({ key: "access", label: NETWORKS[net], short: NET_SHORT[net],
-      comps: all.filter((c) => SITE_NODES[net].includes(c.type) && c.tab === "infrastructure").map((c) => c.id) });
-  } else if (OWN_LINK[net]) {                   // the vehicle's own dish / modem, else its IP's ping
-    own = g.components.find((c) => OWN_LINK[net].includes(c.type)) || g.components.find((c) => c.type === "host") || null;
-    hops.push({ key: "access", label: NETWORKS[net], short: NET_SHORT[net], ...(own ? { comp: own.id, edge: "ping_rtt_ms" } : { comps: [] }) });
-  } else {
-    hops.push({ key: "access", label: "Network not set", short: "Network", comps: [] });
-  }
-  const radio = g.components.find((c) => RADIO.includes(c.type) && c !== own);
+  const access = { key: "access", gid, ...accessNow(g, all) };
+  hops.push(access);
+  const own = access.edge ? access.comp : null;      // the vehicle's own dish / modem is the access hop, not the radio
+  let radio = g.components.find((c) => RADIO.includes(c.type) && c.id !== own);
+  // 1.6.0: with the link in use read, only that link's device is on the path (no cell modem after a Starlink in use)
+  if (access.used) radio = access.net === "rajant" ? g.components.find((c) => c.type === "rajant") : null;
   const router = g.components.find((c) => ROUTER.includes(c.type));
   if (radio) hops.push({ key: "radio", label: radio.name, comp: radio.id, edge: "ping_rtt_ms" });
   if (router) hops.push({ key: "router", label: router.name, comp: router.id, edge: "ping_rtt_ms" });

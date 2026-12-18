@@ -38,7 +38,7 @@ CREATE INDEX IF NOT EXISTS ix_fb_ts ON feedback(ts);
 # Schema changes must stay ADDITIVE (new tables, nullable columns): after a failed update the
 # server rolls back to the previous version, which must still open this database.
 
-INFO_LABEL = {"address": "Address", "firmware": "Firmware", "software": "Software"}
+INFO_LABEL = {"address": "Address", "firmware": "Firmware", "software": "Software", "link_in_use": "Link in use"}
 
 RUN_SLACK_S = 90.0          # a run covers until last_beat + this
 

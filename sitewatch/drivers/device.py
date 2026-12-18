@@ -39,7 +39,21 @@ class DevicePoller(ReachPoller):
         got = await asyncio.gather(*jobs)
         base = got[0][0]
         read = got[1] if due else None
-        return [self.merge(base, read)]
+        out = self.merge(base, read)
+        live = getattr(self.reader, "live", None)
+        if live is not None and out.reachable:     # 1.6.0: a state the reader keeps up itself (All-Stop RUN / STOP)
+            try:
+                lm, li = live()
+                out.metrics, out.info = [*out.metrics, *lm], {**out.info, **li}
+            except Exception:  # noqa: BLE001 - never stops the ping
+                log.exception("live state of %s failed on %s", self.reader.via, self.comp.id)
+        return [out]
+
+    def close(self) -> None:
+        """1.6.0: the device left the inventory - a reader with its own connection (All-Stop MQTT) stops it."""
+        close = getattr(self.reader, "close", None)
+        if close is not None:
+            close()
 
     async def _read(self, now: float):
         try:

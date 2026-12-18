@@ -418,8 +418,8 @@ table.comps .why { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
 .hop.branch .ring { width: 36px; height: 36px; }
 .hop.branch .ring svg { width: 18px; height: 18px; }
 .hop.branch .blines { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 4px; }
-.hop.branch .bl { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.hop.branch .bl .sdot { width: 8px; height: 8px; }
+.hop.branch .bl { display: flex; align-items: flex-start; gap: 5px; font-size: 11px; color: var(--ink-2); max-width: 100%; line-height: 1.3; text-align: left; font-variant-numeric: tabular-nums; }
+.hop.branch .bl .sdot { width: 8px; height: 8px; flex: none; margin-top: 3px; }   /* 1.6.0: the RUN / STOP state wraps in the bubble's width */
 .hop.branch .bl.link:hover span:last-child { text-decoration: underline; }
 .minipath.has-branch { padding-bottom: 45px; }   /* path.js sets it for the number of address lines */
 .minipath .mp-anchor { position: relative; }
@@ -871,3 +871,15 @@ body.wall .split-h { margin: 0 0 4px; }
 .network-tool { margin: 6px 0 0; }
 .network-tool .field.inline { display: inline-flex; align-items: center; gap: 8px; }
 .network-tool select { width: auto; max-width: 260px; }
+
+/* ---------- 1.6.0: All-Stop RUN / STOP (js/allstop.js), firmware (views/firmware.js), the link in use ---------- */
+.run-pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 10px; margin: 2px 0 6px;
+  background: var(--s-unknown-tint); color: var(--ink-2); }
+.run-pill.ok { background: var(--s-ok-tint); color: var(--s-ok); }
+.run-pill.red { background: var(--s-critical-tint); color: var(--s-critical); }
+.as-line.red { color: var(--s-critical); }
+.as-line.red::before { background: var(--s-critical); }
+.fw-type summary { cursor: pointer; font-size: 13px; margin: 4px 0; }
+.fw-mixed { color: var(--s-warning); font-weight: 600; }
+.fw-old { color: var(--s-warning); font-weight: 600; }
+.mp-inuse { font-weight: 600; }

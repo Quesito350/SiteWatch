@@ -9,6 +9,7 @@ import { indexInventory, node, store, window_ } from "../store.js";
 import { admin } from "../updates.js";
 import { pathWidget } from "../widgets/path.js";
 import { battery } from "../widgets/small.js";
+import { linkInUse } from "../link.js";
 import { chartsSection, compTable, detailHeader, eventsSection, NETWORKS, TAB_TITLE, vehicleHops, vehicleNetwork } from "./common.js";
 import { allstopPanel } from "./allstop.js";
 import { clientsPanel } from "./clients.js";
@@ -21,8 +22,11 @@ function groupFacts(g) {
     if (g.tab === "vehicles") {
       const id = store.mobiusVehicles?.groups?.[g.id];               // what Mobius says it is (0.9.7)
       const net = vehicleNetwork(store.groups[g.id] || g);           // 1.3.0: set on this page, or devices.xlsx's
+      const used = linkInUse(store.groups[g.id] || g);               // 1.6.0: from its router's default route
       f.push(["Type", id && [id.type, id.make].filter(Boolean).join(" · ")], ["Model", g.model || id?.model],
-        ["Network", net ? NETWORKS[net] : "Not set (Admin: Network, below the path)"],
+        ["Network", net ? `${NETWORKS[net]} - ${NETWORKS[String((store.groups[g.id] || g).access || "").toLowerCase()]
+          ? "set" : "from its devices"}` : "Not set (Admin: Network, below the path)"],
+        ["Link in use", used ? `${used.label}${used.stale ? " (router offline - last seen)" : ""} - ${used.how}` : null],
         ["Mobius asset", g.mobius_asset], ["IP (Mobius)", id?.ip], ["MAC (Mobius)", id?.mac], ["Comms", id?.comms],
         ["Added", id?.auto ? "from Mobius, by itself (not in devices.xlsx)" : null]);
       if (g.expected_online) f.push(["Expected online", g.expected_online]);
@@ -300,8 +304,12 @@ export function componentView(root, cid, nav) {
         ["Install signal", c.install_rssi != null ? `${c.install_rssi} dBm` : null], ["Switch port", c.port],
         ["Data from", c.source === "mobius" ? "Mobius InfluxDB" : n.i?.celona_serial
           ? (c.host ? "ping, and the Celona Orchestrator" : "the Celona Orchestrator") : "the device"], ["Notes", c.notes]];
-      const skip = new Set(["address", "link", "role", "celona_ip", "load_from", "batt_check"]);   // 1.4.2: the power panel says those
-      for (const [k, v] of Object.entries(n.i || {})) if (!skip.has(k) && v !== "" && v != null) f.push([k.replace(/_/g, " "), v]);
+      const skip = new Set(["address", "link", "role", "celona_ip", "load_from", "batt_check",   // 1.4.2: the power panel says those
+        "broker_card", "link_device", "link_net"]);                                            // 1.6.0: ids, shown by name
+      for (const [k, v] of Object.entries(n.i || {})) {
+        if (skip.has(k) || v === "" || v == null || typeof v === "object") continue;           // lists / tables: their own panels
+        f.push([k.replace(/_/g, " "), v]);
+      }
       if (n.seen) f.push(["Last seen", fmtWhen(n.seen)]);
       if (n.err) f.push(["Last error", n.err]);
       return f;

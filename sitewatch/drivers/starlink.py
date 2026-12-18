@@ -96,10 +96,10 @@ def decode_status(msg: bytes) -> tuple[list[Metric], dict]:
     info: dict = {"dish_alerts": ", ".join(alerts) if alerts else "none"}
     if notices:
         info["dish_notices"] = ", ".join(notices)
-    for num, key in ((2, "hardware"), (3, "software")):
+    for num, key in ((2, "dish_hardware"), (3, "firmware")):     # 1.6.0: the dish software is its `firmware`
         t = pw.text(pw.first(st, 1, num))
         if t:
-            info[f"dish_{key}"] = t[:80]
+            info[key] = t[:80]
     if isinstance(fields.get(1016), int):
         info["dish_ethernet"] = f"{fields[1016]} Mbit/s"
     if outage is not None:

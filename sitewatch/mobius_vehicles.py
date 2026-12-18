@@ -27,6 +27,11 @@ kept in `brokers` (address -> the main card's address) and becomes that card's `
 the vehicles that use it. Main = a card added by hand (devices.xlsx, Add a device by address), else the address more
 VCUs use. A second address that answers twice as a different server gets its card back.
 
+1.6.0 - a groov RIO (the All-Stop's base E-stop box) connected to an All-Stop broker gets a card of its own in that
+broker card's group, at its address from the client list (`find_rios`): a client of kind estop whose id or user names
+a RIO or groov - unless a device on SiteWatch has that address. Kept in `rios` until it hasn't been seen on a broker
+for KEEP_S; Admin can Remove / Put back the card like any other.
+
 What Mobius said last is kept in <data>/state/mobius_vehicles.json, so the vehicles are there at once after
 a restart; one unheard of for KEEP_S is dropped there. The entries are worked out again at every load
 (found.load_site_inventory) - in added.json's shape, merged by found.merge_added.
@@ -46,6 +51,7 @@ KEEP_S = 7 * 86400
 SAVE_EVERY_S = 600.0
 INFO = ("ip", "mac", "make", "model", "type", "comms")
 SAFETY = ("allstop_on", "allstop_ip", "estop_ip")      # 1.3.0: from the VCU's settings (fleet.settings)
+RIO = re.compile(r"rio|groov", re.IGNORECASE)          # 1.6.0: a base e-stop client that is a groov RIO
 
 
 def norm(name) -> str:
@@ -74,7 +80,7 @@ class MobiusVehicles:
     def __init__(self, data_dir=None, clock=time.time):
         self.clock = clock
         self.file = StateFile(Path(data_dir) / "state" / "mobius_vehicles.json",
-                              {"vehicles": {}, "told": {}, "brokers": {}}) if data_dir else None
+                              {"vehicles": {}, "told": {}, "brokers": {}, "rios": {}}) if data_dir else None
         st = self.file.data if self.file else {}
         self.data: dict[str, dict] = {str(k): dict(v) for k, v in (st.get("vehicles") or {}).items() if isinstance(v, dict)}
         self.told: dict[str, str] = dict(st.get("told") or {})       # name -> what Events last said about it
@@ -87,6 +93,10 @@ class MobiusVehicles:
         self.broker_cards: dict[str, str] = {}                       # the last load: card id -> address (made here)
         self.broker_users: dict[str, list[str]] = {}                 # broker address -> the vehicles that use it
         self.also_at: dict[str, list[dict]] = {}                     # main card's address -> [{host, vehicles}]
+        # 1.6.0: groov RIOs seen on a broker: address -> {group, group_name, tab, kind, name, first, last}
+        self.rios: dict[str, dict] = {str(k): dict(v) for k, v in (st.get("rios") or {}).items()
+                                      if isinstance(v, dict) and v.get("group")}
+        self.rios_saved = 0.0
 
     # -- what Mobius said ----------------------------------------------------------------------
     def update(self, fleet, now: float | None = None) -> bool:
@@ -139,7 +149,7 @@ class MobiusVehicles:
 
     def save(self) -> None:
         if self.file:
-            self.file.update(vehicles=self.data, told=self.told, brokers=self.brokers)
+            self.file.update(vehicles=self.data, told=self.told, brokers=self.brokers, rios=self.rios)
 
     # -- into the inventory ---------------------------------------------------------------------
     def entries(self, raw: dict, now: float | None = None) -> tuple[list[dict], list[str]]:
@@ -249,6 +259,14 @@ class MobiusVehicles:
                 lines.append(f"Added from the VCUs' settings in Mobius: the All-Stop broker at {addr} "
                              + ("(1 vehicle uses it)" if n == 1 else f"({n} vehicles use it)"))
                 self.told[said] = "added"
+        for addr, r in sorted(self.rios.items()):                # 1.6.0: a groov RIO seen on a broker
+            if addr in all_hosts or r.get("group") not in ids:
+                continue
+            all_hosts.add(addr)
+            out.append({"key": f"mobius:rio-{slug(addr)}", "tab": r.get("tab") or "control",
+                        "group": {"id": r["group"], "name": r.get("group_name") or r["group"], "kind": r.get("kind") or "server"},
+                        "component": {"id": f"rio-{slug(addr)}", "type": "groov_rio",
+                                      "name": r.get("name") or "groov RIO", "host": addr}})
         self.broker_cards, self.also_at = cards, also
         self.broker_users = {a: sorted(set(u)) for a, u in brokers.items()}
         self.groups, self.auto = groups, auto
@@ -305,6 +323,49 @@ class MobiusVehicles:
                          "shown on one card")
         if lines:
             self.save()
+        return lines
+
+    # -- 1.6.0: groov RIOs from the brokers' client lists -----------------------------------------
+    def find_rios(self, inv, info_of, now: float | None = None) -> list[str]:
+        """A groov RIO connected to an All-Stop broker gets a card in that broker card's group (entries() adds it);
+        one not seen on any broker for KEEP_S is dropped. Events lines - any line means: build the inventory again."""
+        now = self.clock() if now is None else now
+        lines: list[str] = []
+        taken = {_host(c) for c in inv.comps.values() if c.host}
+        seen: set[str] = set()
+        for b in inv.comps.values():
+            if b.type != "allstop":
+                continue
+            gid = inv.comp_group.get(b.id, "")
+            g = inv.groups.get(gid)
+            for x in (info_of(b.id) or {}).get("allstop_clients") or []:
+                if not isinstance(x, dict) or x.get("kind") != "estop":
+                    continue
+                addr = str(x.get("address") or "").strip()
+                if not addr or addr in seen or not RIO.search(f"{x.get('client') or ''} {x.get('user') or ''}"):
+                    continue
+                seen.add(addr)
+                where = {"group": gid, "group_name": g.name if g else gid, "tab": inv.group_tab.get(gid) or "control",
+                         "kind": (g.kind if g else None) or "server"}
+                e = self.rios.get(addr)
+                if e is None:
+                    if addr in taken:                            # a device on SiteWatch has that address already
+                        continue
+                    name = str(x.get("client") or "").strip()[:40] or "groov RIO"
+                    self.rios[addr] = {**where, "name": name, "first": now, "last": now}
+                    lines.append(f"groov RIO {name} ({addr}) is connected to {where['group_name']} - a card of its own")
+                    continue
+                e["last"] = now
+                if e.get("group") != gid:
+                    e.update(where)
+                    lines.append(f"groov RIO {e.get('name') or addr} ({addr}) is connected to {where['group_name']} now")
+        for addr in [a for a, e in self.rios.items() if now - float(e.get("last") or 0.0) > KEEP_S]:
+            e = self.rios.pop(addr)
+            lines.append(f"groov RIO {e.get('name') or addr} ({addr}): not on an All-Stop broker for 7 days - "
+                         "its card is removed")
+        if lines or (seen and now - self.rios_saved >= SAVE_EVERY_S):
+            self.save()
+            self.rios_saved = now
         return lines
 
     @staticmethod

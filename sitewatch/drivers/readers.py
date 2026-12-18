@@ -443,6 +443,9 @@ def reader_for(comp, inv):
     if comp.type == "allstop":                         # 1.1.0: the All-Stop broker's EMQX API
         from .allstop import AllStopReader
         return AllStopReader(comp, inv)
+    if comp.type == "groov_rio":                       # 1.6.0: the All-Stop's base E-stop box
+        from .groov import GroovReader
+        return GroovReader(comp)
     if comp.type in SNMP_TYPES:
         return SnmpReader(comp)
     if comp.type == "cell_modem":

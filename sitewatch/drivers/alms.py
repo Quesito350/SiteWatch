@@ -2,8 +2,8 @@
 
 One account for every modem: an OAuth2 client-credentials token (an API client made in ALMS,
 Develop → API clients), then `GET /api/v1/systems` at most every FETCH_EVERY_S. Each modem is
-matched by the Serial column. Only signal and network values are kept - never the IMEI, IMSI,
-ICCID or anything else ALMS sends. ALMS is only as fresh as the modem's own reports (minutes).
+matched by the Serial column. Only signal and network values (1.6.0: and the firmware revision) are
+kept - never the IMEI, IMSI, ICCID or anything else ALMS sends. ALMS is only as fresh as the modem's own reports (minutes).
 """
 
 from __future__ import annotations
@@ -78,7 +78,8 @@ class AlmsAccount:
                 offset = 0
                 while True:
                     r = await c.get(f"{self.url}/api/v1/systems",
-                                    params={"fields": "name,gateway,lastCommDate,commStatus,data", "size": 500,
+                                    params={"fields": "name,gateway,lastCommDate,commStatus,data,applications",
+                                            "size": 500,
                                             "offset": offset},
                                     headers={"Authorization": f"Bearer {self.token[0]}"})
                     if r.status_code in (401, 403):
@@ -109,7 +110,22 @@ def keep(system: dict) -> dict:
     return {"serial": str(gw.get("serialNumber") or "").strip(), "name": str(system.get("name") or "")[:80],
             "last": float(last) / 1000.0 if isinstance(last, (int, float)) and last else None,
             "comm": str(system.get("commStatus") or ""),
-            "data": {k: data[k] for k in KEEP if data.get(k) not in (None, "")}}
+            "data": {k: data[k] for k in KEEP if data.get(k) not in (None, "")},
+            "firmware": firmware_of(system.get("applications"))}
+
+
+def firmware_of(apps) -> str | None:
+    """1.6.0: the modem's firmware from ALMS's application list - the one named or typed as firmware (ALEOS /
+    AirLink OS): "<name> <revision>". None when ALMS doesn't list one."""
+    for a in apps if isinstance(apps, list) else []:
+        if not isinstance(a, dict) or not a.get("revision"):
+            continue
+        words = " ".join(str(a.get(k) or "") for k in ("name", "type", "category")).lower()
+        if any(w in words for w in ("firmware", "aleos", "airlink os")):
+            name = str(a.get("name") or "").strip()
+            return f"{name} {a['revision']}".strip()[:80] if name and "firmware" not in name.lower() else \
+                str(a["revision"])[:80]
+    return None
 
 
 _ACCOUNTS: dict[tuple, AlmsAccount] = {}
@@ -167,6 +183,8 @@ class AlmsReader:
         comm = s["comm"].upper()
         if comm in ("OK", "ERROR"):
             metrics.append(Metric("cell_connected", 1.0 if comm == "OK" else 0.0))
+        if s.get("firmware"):
+            info["firmware"] = s["firmware"]               # 1.6.0
         info["alms_report"] = f"{(wall - s['last']) / 60:.0f} min ago"
         info["alms_status"] = s["comm"] or "?"
         return metrics, info

@@ -110,6 +110,14 @@ async def vcu_settings(request: Request):
     return out
 
 
+@router.get("/firmware")
+async def firmware_list(request: Request):
+    """1.6.0: each device's firmware, per type and version (firmware.py) - the Infrastructure tab's Firmware panel."""
+    from ..firmware import table
+    r = rt(request)
+    return table(r.inv, r.pipeline.state, r.pipeline.unchecked)
+
+
 @router.get("/meta")
 async def meta(request: Request):
     r = rt(request)

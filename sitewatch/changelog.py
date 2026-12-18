@@ -7,6 +7,35 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.6.0", "2026-12-17", [
+        "Firmware on every device that gives one: Rajants (from their SNMP description), MikroTik routers (RouterOS, "
+        "and RouterBOOT - with \"... can be installed\" when an upgrade waits for a reboot), Westermo (WeOS), Starlink "
+        "(the dish software), Sierra modems (ALEOS; XR80 / XR90 through ALMS), MikroTik LTE (RouterOS), OpenWrt modems, "
+        "Tachyons and the groov RIO. A new Firmware panel on the Infrastructure tab lists each kind's versions, newest "
+        "first, with how many devices run each and which ones (mixed versions marked), and the devices not read with "
+        "why. A changed version is an Events line.",
+        "The vehicle's network bubble shows the link it is using right now, e.g. \"Starlink · in use\": read from the "
+        "vehicle router's default route - the vehicle's Starlink or cell modem at that address, the site's own network "
+        "(its Rajant mesh or Celona), or \"WAN ether1 via ...\" when no device on SiteWatch has that address. Hover "
+        "for how it was found and what the vehicle is set to; the path follows that link. A change is an Events line "
+        "(\"Link in use Rajant mesh → Starlink\"). It needs the routers' SNMP (VEHICLE_ROUTER_SNMP_*); until then the "
+        "bubble shows the set network, marked \"not checked\".",
+        "All-Stop RUN / STOP: with a read-only MQTT login (ALLSTOP_MQTT_USER / ALLSTOP_MQTT_PASSWORD - an EMQX user that "
+        "may only subscribe to asi/stop_cmd) SiteWatch listens to Ignition: green \"Unapplied\" while RUN comes every "
+        "second, red \"APPLIED since 13:02:11\" while a STOP is held (red, but no alarm), red \"FAIL\" and red \"No "
+        "RUN\" (both Critical - the vehicles stop). On the All-Stop card, its page (the last message, its sender, how "
+        "far its time stamp is from this server's clock), each vehicle's All-Stop line and bubble. Each change is an "
+        "Events line. A vehicle that talks to Mobius but isn't connected to the broker is red in its bubble. "
+        "SiteWatch's MQTT client can only listen - it never publishes - and has an id of its own (\"sitewatch-...\"), "
+        "shown on the broker page and left out of the counts.",
+        "groov RIO card: a groov RIO connected to the All-Stop broker gets a card by itself in the broker's group (or "
+        "Add a device by address, type groov RIO; the scan finds it too): whether groov Manage answers (no login "
+        "needed) and whether it is connected to the broker - either one down for a minute is Critical. With a "
+        "read-only groov API key (GROOV_RIO_API_KEY) its buttons and LEDs are listed (\"STOP1 off · RUN1 on · LED1 "
+        "on\") and its firmware read. The broker page links each RIO to its card.",
+        "The All-Stop card on the Overview shows its own numbers (vehicles connected, base e-stops, messages a minute, "
+        "Ignition license) instead of empty Mobius cells.",
+    ]),
     ("1.5.0", "2026-12-17", [
         "One All-Stop card per broker: when some VCUs name the broker by its WireGuard address, SiteWatch sees the same "
         "clients connected at the same moment on both addresses and shows one card - the second address is on it "

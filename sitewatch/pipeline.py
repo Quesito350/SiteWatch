@@ -22,7 +22,8 @@ from .inventory import TABS, Inventory
 from .model import CompResult, Metric, Status
 from .rules import RuleMemory, RuleSet
 
-WATCH_INFO = ("address", "firmware", "software")   # text facts whose changes become events
+WATCH_INFO = ("address", "firmware", "software", "link_in_use")   # text facts whose changes become events (1.6.0: + link)
+ROUTERS = ("vehicle_router", "mikrotik", "westermo")
 READ_NOTES = ("read_error", "vendor_error", "reader")   # a reader's complaints: a good read without them clears them
 NOT_ITS_OWN = ("estop",)   # 1.3.0: in a vehicle's group but at the base (its E-Stop base): never its colour or "last seen"
 SERVER_ONLY = ("allstop_ids",)   # 1.5.0: the All-Stop broker's fingerprint - compared here, never sent to the browser
@@ -88,6 +89,7 @@ class Pipeline:
         self.pending_points: list = []
         self.unchecked: dict[str, str] = {}      # live mode: comp id -> why no driver checks it yet
         self.auto_broker = lambda cid: False     # 1.5.0: an All-Stop card made from the VCUs' settings (runtime sets it)
+        self.scan_extra = lambda: []             # 1.6.0: the Admin page's networks to scan (runtime sets it) - site networks
 
     def swap_inventory(self, inv: Inventory) -> None:
         """A bigger inventory while running (a device added from the discovery scan): new nodes start Unknown."""
@@ -139,6 +141,68 @@ class Pipeline:
         for gid in sorted(set(before) - set(now_on)):
             self.events.add_system_event(ts, "allstop", f"All-Stop: {before[gid].get('name') or gid} dropped off", 3)
 
+    def _stop_events(self, c, changes) -> None:
+        """1.6.0: the All-Stop's RUN / STOP changes (drivers/allstop.py StopState), each at its own time. With more than
+        one All-Stop card the broker's name is added."""
+        if self.events is None:
+            return
+        cards = sum(1 for x in self.inv.comps.values() if x.type == "allstop")
+        g = self.inv.groups.get(self.inv.comp_group.get(c.id, ""))
+        where = f" ({g.name if g else c.label})" if cards > 1 else ""
+        for t, text, level in changes:
+            self.events.add_system_event(float(t), "allstop", f"{text}{where}", int(level))
+
+    def _rio_broker(self, c, info: dict) -> list:
+        """1.6.0: a groov RIO's connection to the All-Stop broker, from the broker cards' client lists (the client at the
+        RIO's address). No metric while no broker's list is read - nothing to tell from."""
+        host = str(c.host or "").split(":")[0]
+        read = False
+        for b in self.inv.comps.values():
+            if b.type != "allstop":
+                continue
+            st = self.state.get(b.id)
+            rows = st.info.get("allstop_clients") if st is not None and not st.down else None
+            if not isinstance(rows, list) or st.info.get("allstop_error") or st.info.get("allstop_note"):
+                continue
+            read = True
+            hit = next((x for x in rows if isinstance(x, dict) and x.get("address") == host), None)
+            if hit:
+                g = self.inv.groups.get(self.inv.comp_group.get(b.id, ""))
+                since = None
+                if hit.get("since"):                      # the date too once it's from before today's shift
+                    d = dt.datetime.fromtimestamp(hit["since"])
+                    since = d.strftime("%H:%M") if time.time() - hit["since"] < 72_000 else f"{d:%b} {d.day} {d:%H:%M}"
+                info["broker"] = (f"Connected to {g.name if g else b.label}" + (f" since {since}" if since else "")
+                                  + (f" as {hit.get('client')}" if hit.get("client") else ""))[:160]
+                info["broker_card"] = b.id
+                return [Metric("groov_broker_connected", 1.0)]
+        if not read:
+            info["broker"] = "Not known - no All-Stop broker's client list is read"
+            return []
+        info["broker"] = "Not connected to the All-Stop broker - the All-Stop can't see its buttons"
+        info["broker_card"] = None
+        return [Metric("groov_broker_connected", 0.0)]
+
+    def _link(self, c, st, info: dict) -> None:
+        """1.6.0: name the vehicle's link from its router's default route (vehicle_link.py) into the result's info. A
+        router read without a default route (none, or the router doesn't show its route table) drops the old one."""
+        from . import vehicle_link
+        if not info.get("wan_gateway"):
+            if info.get("router"):             # a full read came back without a route: nothing to name it from
+                for k in vehicle_link.KEYS:
+                    st.info.pop(k, None)
+            return
+        gid = self.inv.comp_group.get(c.id, "")
+        if self.inv.group_tab.get(gid) != "vehicles":
+            return
+        try:
+            extra = list(self.scan_extra() or [])
+        except Exception:  # noqa: BLE001 - the settings are optional here
+            extra = []
+        got = vehicle_link.name_link(self.inv, gid, c, info, vehicle_link.site_networks(self.inv, extra))
+        if got:
+            info.update(got)
+
     def _charger_event(self, c, before, now, ts: float) -> None:
         if self.events is None or not isinstance(now, str) or "found by itself" not in now or now == before:
             return
@@ -168,6 +232,13 @@ class Pipeline:
                 if c.type == "tachyon":            # 1.1.0: the link's quality from Casey's table
                     r.metrics = [*r.metrics, *link_quality.derive(r.metrics)]
                 st.metrics = {m.key: m.value for m in r.metrics}
+                if c.type in ROUTERS:                  # 1.6.0: the link the vehicle uses, from the router's default route
+                    self._link(c, st, r.info)
+                if c.type == "groov_rio":              # 1.6.0: connected to the All-Stop broker? (its client list)
+                    extra = self._rio_broker(c, r.info)
+                    if extra:
+                        r.metrics = [*r.metrics, *extra]
+                        st.metrics = {m.key: m.value for m in r.metrics}
                 for key in WATCH_INFO:                 # an address or firmware change is an event
                     new, old = r.info.get(key), st.info.get(key)
                     if new not in (None, "") and old not in (None, "") and new != old:
@@ -179,6 +250,9 @@ class Pipeline:
                     r.info["allstop_same_as"] = self._same_as_text(main)
                     if main is None and isinstance(r.info.get("allstop_vehicles"), dict):   # 1.1.0: on / off All-Stop
                         self._allstop_events(c, st.info.get("allstop_vehicles"), r.info["allstop_vehicles"], r.ts)
+                    changes = r.info.pop("allstop_changes", None)       # 1.6.0: applied / released / FAIL / no RUN
+                    if main is None and changes:
+                        self._stop_events(c, changes)
                 st.info.update(r.info)
                 if any(m.name == "read_ok" and m.value == 1.0 for m in r.metrics):    # 0.9.8: not left from an old read
                     for key in READ_NOTES:

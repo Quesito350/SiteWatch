@@ -473,7 +473,7 @@ function discoveryPanel(nav, isAlive) {
     const aName = h("input", { type: "text", size: 18, maxlength: 60, placeholder: "e.g. Reach Stacker Validation", "aria-label": "Name" });
     const aAddr = h("input", { type: "text", size: 14, placeholder: "e.g. 10.200.0.18", "aria-label": "Address" });
     const aPorts = h("input", { type: "text", size: 12, value: "18080", "aria-label": "Ports to check" });
-    aType.addEventListener("change", () => { aPorts.value = { mobius_server: "18080", influxdb: "8086", host: "3389", allstop: "1883, 18083" }[aType.value] ?? ""; });
+    aType.addEventListener("change", () => { aPorts.value = { mobius_server: "18080", influxdb: "8086", host: "3389", allstop: "1883, 18083", groov_rio: "443" }[aType.value] ?? ""; });
     const aAdd = h("button", { class: "btn", type: "button", text: "Add", onclick: async () => {
       aAdd.disabled = true;
       try {

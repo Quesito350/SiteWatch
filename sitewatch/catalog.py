@@ -58,6 +58,11 @@ METRICS: dict[str, MetricSpec] = {
     # 1.3.0: the All-Stop's licenses - Ignition's (no login: its trial status) and EMQX's when it has one
     "allstop_ignition_license": MetricSpec("Ignition license", "", 0, {2: "Licensed", 1: "Trial", 0: "Expired"}),
     "allstop_emqx_license_days": MetricSpec("EMQX license days left", "", 0),
+    # 1.6.0: RUN / STOP from Ignition over MQTT (drivers/allstop.py StopState)
+    "allstop_state": MetricSpec("All-Stop", "", 0, {0: "Unapplied", 1: "APPLIED", 2: "FAIL", 3: "No RUN"}),
+    # 1.6.0: groov RIO (drivers/groov.py; the broker connection from the All-Stop card's client list)
+    "groov_manage_ok": MetricSpec("groov Manage", "", 0, {1: "Answering", 0: "Not answering"}),
+    "groov_broker_connected": MetricSpec("All-Stop broker", "", 0, {1: "Connected", 0: "Not connected"}),
     "netmaker_nodes_online": MetricSpec("Nodes online", "", 0),
     # cell modem (private Celona LTE or a public carrier)
     "cell_connected": MetricSpec("Cell network", "", 0, {1: "Connected", 0: "Not connected"}),
@@ -268,6 +273,7 @@ TYPES: dict[str, TypeSpec] = {t.key: t for t in [
              (C("vehicles", "Vehicles connected to All-Stop", ("allstop_vehicles", "Vehicles"), primary=True, ymin=0),
               C("clients", "Base e-stops and all clients", ("allstop_estops", "Base e-stops"), ("allstop_clients", "All clients"), ymin=0),
               C("msgs", "Messages a minute (activity)", ("allstop_msgs_per_min", "Messages"), ymin=0),
+              C("state", "RUN / STOP (1.6.0)", ("allstop_state", "State"), kind="state"),
               C("api", "EMQX API", ("allstop_api_ok", "API"), kind="state"),
               C("license", "Ignition license (1.3.0)", ("allstop_ignition_license", "License"), kind="state"),
               C("emqx_license", "EMQX license days left", ("allstop_emqx_license_days", "Days")),
@@ -414,6 +420,13 @@ TYPES: dict[str, TypeSpec] = {t.key: t for t in [
     TypeSpec("estop", "Base E-stop", "ES", 10,
              ("ping_rtt_ms", "ping_loss_pct"),
              (RTT, LOSS)),
+    # 1.6.0: the All-Stop's base E-stop box (drivers/groov.py) - groov Manage, its broker connection, buttons / LEDs
+    TypeSpec("groov_rio", "groov RIO (All-Stop base)", "RIO", 15,
+             ("groov_broker_connected", "groov_manage_ok", "ping_rtt_ms"),
+             (C("broker", "Connected to the All-Stop broker", ("groov_broker_connected", "Connected"), kind="state",
+                primary=True),
+              C("manage", "groov Manage", ("groov_manage_ok", "Answering"), kind="state"),
+              RTT, LOSS)),
 ]}
 
 # Path view: which component types count as each hop of a vehicle's chain.

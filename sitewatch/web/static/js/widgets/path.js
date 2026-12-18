@@ -1,8 +1,12 @@
 // Vehicle path: Mobius Server -> site network -> Rajant mesh / Celona -> radio -> router -> VCU -> VAI.
 // 1.3.0: a branch hop (the E-Stop / All-Stop bubble) hangs on a short line below the VCU, not in the row.
 // 1.5.0: one system per vehicle - "All-Stop" (its broker, and whether it is connected) or "E-Stop" (its base E-stop).
+// 1.6.0: the network bubble is the link in use (its router's default route, link.js), refreshed on every update;
+// the All-Stop bubble is green while Ignition sends RUN, red when APPLIED, FAIL or no RUN - and red when the vehicle
+// talks to Mobius but isn't connected to the broker (that VCU would stop).
 
-import { allstopState } from "../allstop.js";
+import { allstopState, clockText, inService, runColour, runState } from "../allstop.js";
+import { refreshAccess } from "../link.js";
 import { h, s, setClass, setText } from "../dom.js";
 import { fmtPct, fmtValue, metricLevel, statusName } from "../fmt.js";
 import { node, store } from "../store.js";
@@ -34,22 +38,37 @@ function accessState(comps) {
   return { st, text: `${up}/${comps.length} up` };
 }
 
-// The branch hop's state: the worst of its devices (none on SiteWatch = unknown).
+// One line of the branch: its device's status; 1.6.0: an All-Stop line takes the RUN / STOP state while it is read.
+function partState(p) {
+  if (p.off) return 1;
+  let st = p.comp ? node(p.comp).s : 1;
+  if (p.label === "All-Stop") {
+    const c = runColour(runState(p.comp));
+    if (c != null) st = Math.max(st === 1 ? 0 : st, c);
+    if (p.gid && inService(p.gid) && allstopState(p.gid)?.connected === false) st = 4;
+  }
+  return st;
+}
+
+// The branch hop's state: the worst of its lines (none on SiteWatch = unknown).
 function branchState(hop) {
+  const parts = hop.parts || [];
+  if (parts.length) return Math.max(...parts.map(partState));
   const sts = (hop.comps || []).map((c) => node(c).s);
   return sts.length ? Math.max(...sts) : 1;
 }
 
-function hhmm(t) {
-  return new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
+const hhmm = clockText;                              // 1.6.0: with the date once it is from before today's shift
 
 function partText(p) {
   if (p.off) return `${p.label} off on this VCU`;
   let text = `${p.label} ${p.host}` + (p.main ? ` (WireGuard address of ${p.main})` : "");
   if (p.label === "All-Stop" && p.gid) {             // 1.5.0: connected to the broker? (its client list)
+    const rs = runState(p.comp);                     // 1.6.0: Unapplied / APPLIED since … / FAIL / No RUN
+    if (rs?.code != null) text += ` · ${rs.text}`;
     const as = allstopState(p.gid);
-    if (as) text += as.connected ? ` · connected${as.since ? ` since ${hhmm(as.since)}` : ""}` : " · not connected";
+    if (as) text += as.connected ? ` · connected${as.since ? ` since ${hhmm(as.since)}` : ""}`
+      : inService(p.gid) ? " · not connected (it talks to Mobius)" : " · not connected";
   }
   return text;
 }
@@ -90,10 +109,10 @@ export function pathWidget(hops, onOpen) {
     const hl = h("div", { class: "hl", text: hop.label });
     const hs = h("div", { class: "hs" });
     const el = h("div", { class: "hop", tabindex: 0, role: "link" }, ring, hl, hs);
-    const target = hop.comp ? `#/c/${hop.comp}` : hop.group ? `#/${store.groups[hop.group]?.tab}/${hop.group}` : "#/infrastructure";
-    el.addEventListener("click", () => onOpen(target));
-    el.addEventListener("keydown", (e) => { if (e.key === "Enter") onOpen(target); });
-    parts.push({ type: "hop", hop, el, hs });
+    const target = () => hop.comp ? `#/c/${hop.comp}` : hop.group ? `#/${store.groups[hop.group]?.tab}/${hop.group}` : "#/infrastructure";
+    el.addEventListener("click", () => onOpen(target()));
+    el.addEventListener("keydown", (e) => { if (e.key === "Enter") onOpen(target()); });
+    parts.push({ type: "hop", hop, el, hl, hs });
     if (hop !== anchor || !branches.length) {
       row.append(el);
       return;
@@ -111,16 +130,20 @@ export function pathWidget(hops, onOpen) {
 
   function live() {
     setText(note, "Latency on each link is measured from the dashboard server (ping) or by Mobius (VCU comms latency).");
+    for (const hop of hops) if (hop.key === "access") refreshAccess(hop);     // 1.6.0: the link in use
     for (const p of parts) {
       const hop = p.hop;
       if (p.type === "branch") {
         setClass(p.el, "s-", statusName(branchState(hop)));
         for (const x of p.lines) {
           const n = x.p.comp ? node(x.p.comp) : null;
-          setClass(x.dot, "s-", statusName(n ? n.s : 1));
+          setClass(x.dot, "s-", statusName(partState(x.p)));
           setText(x.txt, partText(x.p));                  // 1.5.0: "connected since …" stays current
+          const rs = x.p.label === "All-Stop" ? runState(x.p.comp) : null;
           x.line.title = x.p.off ? "All-Stop is turned off in this VCU's settings (Mobius)"
-            : !n ? "No device on SiteWatch has this address" : (n.s === 0 ? "OK" : n.r?.[0] || "");
+            : !n ? "No device on SiteWatch has this address"
+            : rs?.code != null ? `RUN / STOP: ${rs.text}` + (rs.run?.sender ? ` (from ${rs.run.sender})` : "")
+            : (n.s === 0 ? (rs?.text || "OK") : n.r?.[0] || "");
         }
         setText(p.hs, "");
         continue;
@@ -135,7 +158,8 @@ export function pathWidget(hops, onOpen) {
           sub = n.s === 0 ? ((hop.key === "router" && n.i?.router) || c?.host || "OK") : (n.r?.[0] || "");   // 1.4.0
         }
         setClass(p.el, "s-", statusName(st));
-        p.el.title = sub;
+        if (hop.key === "access") setText(p.hl, hop.label);
+        p.el.title = hop.title ? `${hop.title}\n${sub}` : sub;
         setText(p.hs, sub.length > 38 ? sub.slice(0, 36) + "…" : sub);
       } else {
         const n = hop.comp ? node(hop.comp) : null;
@@ -178,9 +202,10 @@ export function miniPath(hops) {
   hops.forEach((hop, i) => {
     if (i) row.append(h("span", { class: "mp-link" }));
     const d = h("span", { class: "sdot" });
-    const nd = h("span", { class: "mp-node" }, d, h("span", { text: { server: "Server", core: "Site", access: hop.short || "Mesh", radio: "Radio", router: "Router", vcu: "VCU", vai: "VAI" }[hop.key] || hop.key }));
+    const name = h("span", { text: { server: "Server", core: "Site", access: hop.short || "Mesh", radio: "Radio", router: "Router", vcu: "VCU", vai: "VAI" }[hop.key] || hop.key });
+    const nd = h("span", { class: "mp-node" }, d, name);
     row.append(nd);
-    dots.push({ hop, d });
+    dots.push({ hop, d, name });
     if (hop === anchor && branches.length) {          // 1.3.0: the E-Stop dot hanging off the VCU, its addresses under it
       row.classList.add("has-branch");
       row.style.paddingBottom = `${34 + 11 * Math.max(...branches.map((b) => (b.parts || []).length))}px`;   // its lines
@@ -195,10 +220,15 @@ export function miniPath(hops) {
     }
   });
   function update() {
-    for (const { hop, d } of dots) {
+    for (const { hop, d, name } of dots) {
+      if (hop.key === "access") {                       // 1.6.0: the link in use
+        refreshAccess(hop);
+        setText(name, hop.short || "Network");
+        name.classList.toggle("mp-inuse", !!hop.used);
+      }
       const st = hop.branch ? branchState(hop) : hop.comps ? accessState(hop.comps).st : node(hop.comp || hop.group).s;
       setClass(d, "s-", statusName(st));
-      d.title = hop.branch ? (hop.parts || []).map(partText).join(" · ") : hop.label;
+      d.title = hop.branch ? (hop.parts || []).map(partText).join(" · ") : hop.title || hop.label;
     }
   }
   return { el: row, update };

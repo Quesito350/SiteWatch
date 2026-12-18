@@ -4,7 +4,7 @@
 import { get } from "../api.js";
 import { h, setClass, setText } from "../dom.js";
 import { fmtAgo, fmtPct, fmtValue, levelLabel, metricLevel, statusName, STATUS_LABEL, typeSpec } from "../fmt.js";
-import { allstopState } from "../allstop.js";
+import { allstopState, clockText, inService, runColour, runPill, runState } from "../allstop.js";
 import { ordered, orderToggle } from "../order.js";
 import { isQuiet, quietText, setShowHidden, showHidden } from "../quiet.js";
 import { badge, dot, updateBadge, updateDot } from "../status.js";
@@ -13,7 +13,9 @@ import { miniPath } from "../widgets/path.js";
 import { battery, sparkline, statusStrip } from "../widgets/small.js";
 import { clientsPanel } from "./clients.js";
 import { vcuSettingsPanel } from "./vcusettings.js";
-import { attentionRows, fillAttention, NETWORKS, TAB_TITLE, vehicleHops, vehicleNetwork } from "./common.js";
+import { firmwarePanel } from "./firmware.js";
+import { accessNow } from "../link.js";
+import { attentionRows, fillAttention, safetyHop, TAB_TITLE, vehicleHops } from "./common.js";
 
 const KIND_LABEL = { trailer: "Solar trailer", tower: "Tower", building: "Building", repeater: "Repeater", core: "Network core",
   cow: "COW (base of the 60 GHz backhaul)", server: "Server", client: "Client", vehicle: "Vehicle" };
@@ -75,9 +77,10 @@ function vehicleCard(g, nav) {
   const mp = miniPath(vehicleHops(g.id));
   const asLine = h("div", { class: "as-line hidden" });        // 1.1.0: connected to All-Stop?
   c.el.append(h("div", { class: "kv" }, cells.map((x) => x.el)), asLine, mp.el, c.hist, c.footEl);
-  const net = NETWORKS[vehicleNetwork(g)] || null;              // 1.3.0: Starlink / cell too; nothing when not set
   const sub = () => {                                  // + what Mobius says it is (0.9.7)
     const id = store.mobiusVehicles?.groups?.[g.id];
+    const a = accessNow(g);                            // 1.3.0: its network; 1.6.0: the link in use, when its router says
+    const net = a.used ? `${a.name} in use` : a.net ? a.name : null;
     return [id?.type, g.model || id?.model, net].filter(Boolean).join(" · ");
   };
   setText(c.sub, sub());
@@ -94,9 +97,14 @@ function vehicleCard(g, nav) {
       const as = usesAllstop || !settingsRead ? allstopState(g.id) : null;
       asLine.classList.toggle("hidden", !as);
       if (as) {
-        asLine.classList.toggle("on", as.connected);
-        setText(asLine, as.connected ? `All-Stop: connected${as.since ? ` since ${new Date(as.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
-          : "All-Stop: not connected");
+        const p = safetyHop(g)?.parts?.[0];               // 1.6.0: + RUN / STOP from the broker it uses
+        const rs = runState(p?.label === "All-Stop" ? p.comp : Object.values(store.comps).find((x) => x.type === "allstop")?.id);
+        const lost = !as.connected && inService(g.id);
+        asLine.classList.toggle("on", as.connected && runColour(rs) !== 4);
+        asLine.classList.toggle("red", lost || runColour(rs) === 4);
+        const conn = as.connected ? `connected${as.since ? ` since ${clockText(as.since)}` : ""}`
+          : lost ? "not connected - it talks to Mobius" : "not connected";
+        setText(asLine, `All-Stop: ${rs?.code != null ? `${rs.text} · ` : ""}${conn}`);
       }
     },
   };
@@ -156,7 +164,16 @@ function locationCard(g, nav) {
 function controlCard(g, nav) {
   const c = baseCard(g, nav);
   let cells;
-  if (g.kind === "server") {
+  const broker = compOf(g, "allstop");                     // 1.6.0: an All-Stop card - its own numbers + RUN / STOP
+  const pill = broker ? h("div", { class: "run-pill hidden" }) : null;
+  const rio = broker ? null : compOf(g, "groov_rio");    // 1.6.0: a groov RIO on a card of its own
+  if (broker) {
+    cells = [metricCell("Vehicles connected", broker, "allstop_vehicles"), metricCell("Base e-stops", broker, "allstop_estops"),
+      metricCell("Messages a minute", broker, "allstop_msgs_per_min"), metricCell("Ignition license", broker, "allstop_ignition_license")];
+  } else if (rio) {
+    cells = [metricCell("All-Stop broker", rio, "groov_broker_connected"), metricCell("groov Manage", rio, "groov_manage_ok"),
+      metricCell("Ping RTT", rio, "ping_rtt_ms"), metricCell("Packet loss", rio, "ping_loss_pct")];
+  } else if (g.kind === "server") {
     const svc = compOf(g, "mobius_server");
     cells = [metricCell("Connected clients", svc, "mobius_clients"), metricCell("Communicating assets", svc, "mobius_assets"),
       metricCell("Server CPU", svc, "host_cpu_pct"), metricCell("RTK corrections", compOf(g, "mobius_ntrip"), "ntrip_connected")];
@@ -165,7 +182,7 @@ function controlCard(g, nav) {
     cells = [metricCell("Mobius session", pc, "client_connected"), metricCell("CPU", pc, "host_cpu_pct"),
       metricCell("Memory", pc, "host_mem_used_pct"), metricCell("Disk free", pc, "host_disk_free_pct")];
   }
-  c.el.append(h("div", { class: "kv" }, cells.map((x) => x.el)), c.hist, c.footEl);
+  c.el.append(...(pill ? [pill] : []), h("div", { class: "kv" }, cells.map((x) => x.el)), c.hist, c.footEl);
   // 1.2.0: the station's address on the card (the Mobius server's, else the first device's) - the cards tell apart
   const addrOf = () => {
     const has = (x) => node(x.id).i?.address || x.host;
@@ -181,10 +198,12 @@ function controlCard(g, nav) {
     update() {
       cells.forEach((x) => x.update());
       setText(c.sub, sub());
+      if (pill) runPill(pill, runState(broker));
       const pc = compOf(g, "mobius_client");
       const user = pc ? node(pc).i?.user : null;
       const svc = node(compOf(g, "mobius_server")).i || {};        // 1.2.0: "Assets and clients not read from ..."
-      setText(c.foot, g.kind === "client" ? (user ? `user ${user}` : "") : (svc.reader || svc.version || ""));
+      setText(c.foot, rio ? (node(rio).i?.channels || "") : g.kind === "client" ? (user ? `user ${user}` : "")
+        : (svc.reader || svc.version || ""));
     },
   };
 }
@@ -216,6 +235,8 @@ export function overviewView(root, tabId, nav) {
   if (clients) root.append(clients.el);
   const vcuCheck = tabId === "vehicles" ? vcuSettingsPanel(nav) : null;    // 1.3.0: duplicate subsystem IDs / DKS
   if (vcuCheck) root.append(vcuCheck.el);
+  const fwList = tabId === "infrastructure" ? firmwarePanel(nav) : null;   // 1.6.0: every device's firmware
+  if (fwList) root.append(fwList.el);
 
   // a tile is a filter: the URL keeps it (#/vehicles?show=critical), so a refresh or a link does too
   function setShow(st) {
@@ -348,10 +369,11 @@ export function overviewView(root, tabId, nav) {
   loadHistory();
   clients?.start();
   vcuCheck?.start();
+  fwList?.start();
   if (window_().live) timer = setInterval(loadHistory, 60000);
   return {
     update,
     refreshRange() { loadHistory(); },
-    destroy() { if (timer) clearInterval(timer); clients?.destroy(); vcuCheck?.destroy(); },
+    destroy() { if (timer) clearInterval(timer); clients?.destroy(); vcuCheck?.destroy(); fwList?.destroy(); },
   };
 }

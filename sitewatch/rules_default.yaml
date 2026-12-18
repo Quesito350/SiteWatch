@@ -92,6 +92,13 @@ metrics:
   # an EMQX license ending within 30 days a Warning, ended Critical
   allstop_ignition_license: {enum: {"2": ok, "1": warning, "0": critical}}
   allstop_emqx_license_days: {low_warn: 30, low_crit: 0}
+  # 1.6.0: RUN / STOP from Ignition (asi/stop_cmd): 0 Unapplied, 1 APPLIED (red on the card and bubbles, not an
+  # alarm), 2 FAIL, 3 no RUN (the vehicles stop) - Critical after two polls in a row
+  allstop_state:          {enum: {"0": ok, "1": ok, "2": critical, "3": critical}, for: 10s}
+  # 1.6.0: a groov RIO (the All-Stop's base E-stop box): groov Manage not answering, or not connected to the broker
+  # for a minute, is Critical - the All-Stop can't see its buttons
+  groov_manage_ok:        {zero: critical, for: 1m}
+  groov_broker_connected: {zero: critical, for: 1m}
   # 1.1.0: the link's quality from Casey's table (link_quality.py) - the worst of RSSI, SNR and MCS:
   # 4 Excellent, 3 Good, 2 Marginal (Warning), 1 Near drop (Critical), held 2 min so a dip doesn't flap.
   tachyon_link_quality:   {enum: {"4": ok, "3": ok, "2": warning, "1": critical}, for: 2m}

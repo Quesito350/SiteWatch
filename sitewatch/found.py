@@ -36,7 +36,7 @@ KINDS = ["vehicle", "trailer", "cow", "tower", "building", "repeater", "core", "
 ONE_TIMEOUT_S = 3.0             # one address (1.1.0): a slow route gets 3 s a port, not the range scan's 1 s
 PORT_WORDS = {"open": "open", "refused": "refused - the host is there, the port is closed", "timeout": "no answer",
               "error": "no route"}
-SERVER_TYPES = ("mobius_server", "influxdb", "host", "mobius_client", "allstop")
+SERVER_TYPES = ("mobius_server", "influxdb", "host", "mobius_client", "allstop", "groov_rio")   # 1.6.0: + groov RIO
 PING_FREE = (3389, 22, 443, 80, 5985, 445)      # a host that blocks ping: checked on the first two of these it has open (1.0.0)
 KEEP_NEW_S = 7 * 86400          # a new device not seen again stays on the list this long
 MAX_OTHERS = 300
@@ -566,8 +566,13 @@ class Discovery:
         if checks:
             comp["checks"] = checks
         if ctype == "allstop":                    # its API key: named here, typed into secrets.env (never a file)
-            from .drivers.allstop import DEFAULT_KEY_REF, DEFAULT_SECRET_REF
-            comp.update(api_key_ref=DEFAULT_KEY_REF, api_secret_ref=DEFAULT_SECRET_REF)
+            from .drivers.allstop import (DEFAULT_KEY_REF, DEFAULT_MQTT_PASSWORD_REF, DEFAULT_MQTT_USER_REF,
+                                          DEFAULT_SECRET_REF)
+            comp.update(api_key_ref=DEFAULT_KEY_REF, api_secret_ref=DEFAULT_SECRET_REF,
+                        mqtt_user_ref=DEFAULT_MQTT_USER_REF, mqtt_password_ref=DEFAULT_MQTT_PASSWORD_REF)   # 1.6.0
+        if ctype == "groov_rio":                  # 1.6.0: its read-only API key, the same way
+            from .drivers.groov import DEFAULT_KEY_REF as GROOV_KEY_REF
+            comp.update(api_key_ref=GROOV_KEY_REF)
         entries.append({"key": f"addr:{address}:{ctype}", "tab": tab_of_kind(kind), "group": group, "component": comp,
                         "ts": time.time(), "by": who})
         self.added.update(entries=entries)
