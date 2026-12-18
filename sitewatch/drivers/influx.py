@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import time
 
 import httpx
 
@@ -57,7 +58,27 @@ class InfluxClient:
         return self.version or "?"
 
     async def query(self, q: str, db: str | None = None, timeout: float | None = None) -> list[dict]:
-        """The series of the first statement: [{"name", "tags", "columns", "values"}]. `timeout`: this query's own."""
+        """The series of the first statement: [{"name", "tags", "columns", "values"}]. `timeout`: this query's own.
+        1.7.0: each query goes in the read log (readlog.py) - what was asked, how many rows, how new; never values."""
+        from ..readlog import READS
+        t0 = time.perf_counter()
+        try:
+            series = await self._query(q, db, timeout)
+        except InfluxError as e:
+            READS.influx_query(self.url, q, 0, (time.perf_counter() - t0) * 1000, None, str(e))
+            raise
+        rows, newest = 0, None
+        for ser in series:
+            vals = ser.get("values") or []
+            rows += len(vals)
+            for v in vals[:1] + vals[-1:]:              # oldest-first or ORDER BY time DESC
+                if v and isinstance(v[0], (int, float)) and not isinstance(v[0], bool):
+                    newest = v[0] if newest is None else max(newest, v[0])
+        READS.influx_query(self.url, q, rows, (time.perf_counter() - t0) * 1000,
+                           (time.time() - newest) if newest else None)
+        return series
+
+    async def _query(self, q: str, db: str | None = None, timeout: float | None = None) -> list[dict]:
         params = {"q": q, "epoch": "s"}
         if db or self.database:
             params["db"] = db or self.database

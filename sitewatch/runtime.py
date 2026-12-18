@@ -28,6 +28,7 @@ from .rules import RuleSet, load_rules
 from .scheduler import Scheduler, sim_pollers
 from .sim.backfill import Progress, backfill
 from .sim.world import SimWorld
+from .readlog import READS
 from .stalls import METER
 from .notify import ReportService
 from .report import report_from_runtime
@@ -42,6 +43,8 @@ VEHICLES_EVERY_S = 60.0     # Mobius's vehicles compared with the inventory (0.9
 CELONA_EVERY_S = 60.0       # 1.4.0: the Celona Orchestrator's APs and Edge nodes compared with the inventory
 CELONA_FIRST_S = 5.0
 STALL_NOTE_COUNT = 10
+HISTORY_NOTE = "History is not being saved:"
+HISTORY_FAIL_S = 300.0      # 1.7.0: saving failing this long becomes a note and an event
 TRACK_SLOW_S = 15.0
 DAY = 86400.0
 
@@ -82,7 +85,7 @@ class Runtime:
         self.scheduler: Scheduler | None = None
         self.progress = Progress()
         logbuffer.install()                  # the last log lines, for the problem report
-        logbuffer.install_file(Path(settings.data_dir) / "logs")    # 0.10.0: kept across restarts (Admin → Download the log)
+        logbuffer.install_file(Path(settings.data_dir) / "logs")    # 0.10.0: kept across restarts (Admin → Download the logs)
         logging.getLogger("httpx").setLevel(logging.WARNING)   # a line per request pushed everything else out
         self.notes: list[str] = []
         self.tasks: list[asyncio.Task] = []
@@ -102,6 +105,9 @@ class Runtime:
         from .drivers.snmp_walk import SnmpWalks
         self.snmp_walks = SnmpWalks()         # a device page's All SNMP values (0.11.0)
         self.can_ping = False
+        from .web.shared import Shared
+        self.shared = Shared()                # 1.7.0: one answer for every viewer asking the same (web/shared.py)
+        self._history_failing = False         # 1.7.0: the "History not saved" event was logged (_history_note)
 
     @property
     def docker(self) -> bool:
@@ -128,6 +134,8 @@ class Runtime:
             self.pipeline.auto_broker = lambda cid: cid in self.mobius_vehicles.broker_cards
         self.pipeline.scan_extra = lambda: tuple(self.settings_state.get("discovery_ranges") or ())   # 1.6.0: site networks
         self.history = History(self.inv, self.rules, self.tsdb, self.events)
+        READS.configure(Path(self.settings.data_dir) / "logs", self.inv, self.pipeline.state,
+                        self.inv.site.timezone)          # 1.7.0: what was read (readlog.py)
         tz = self.pipeline.tz
         self.updates = UpdateManager(Path(s.data_dir), s.deploy, tz, self.settings_state, self.events)
         self.reports = ReportService(Path(s.data_dir), self.settings_state,
@@ -186,6 +194,7 @@ class Runtime:
         old = self.inv
         self.inv, self.base_hosts = inv, base_hosts
         self.pipeline.swap_inventory(inv)
+        READS.set_inventory(inv, getattr(self.pipeline, "state", None))
         if self.history is not None:
             self.history.inv = inv
         if self.mobius is not None:
@@ -394,6 +403,8 @@ class Runtime:
                 self.events.prune(now - 90 * DAY)
                 last_prune = now
             self._stall_note()
+            self._history_note(now)
+            READS.tick(now, tsdb=self.tsdb)      # the shared sources' summaries a minute (readlog.py)
 
     def _stall_note(self) -> None:
         """Information under "What's checked" while the server is often blocked (stalls.py)."""
@@ -403,6 +414,28 @@ class Runtime:
             self.notes.append(Info(f"{STALL_NOTE} {st['stalls_250ms']} times over 0.25 s in the last 10 minutes "
                                    f"(longest {st['stall_max_ms'] / 1000:.1f} s). Ping and port times measured meanwhile "
                                    "are left out. Admin → Server speed finds what slows it."))
+
+    def _history_note(self, now: float) -> None:
+        """1.7.0: VictoriaMetrics has refused the history for HISTORY_FAIL_S - a note under "What's checked", a
+        system event, and one more event when saving works again. The points wait in memory meanwhile
+        (VictoriaTSDB.buffer) and are sent when it does."""
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+        from .config import mask
+        since = getattr(self.tsdb, "failing_since", None)
+        self.notes[:] = [n for n in self.notes if not (isinstance(n, str) and n.startswith(HISTORY_NOTE))]
+        if since is not None and now - since >= HISTORY_FAIL_S:
+            when = dt.datetime.fromtimestamp(since, ZoneInfo(self.inv.site.timezone))
+            why = mask(str(getattr(self.tsdb, "last_error", "") or "no answer"))
+            self.notes.append(Info(f"{HISTORY_NOTE} nothing saved since {when:%H:%M} ({why}). The charts will miss "
+                                   "this time unless it comes back soon: the newest points wait in memory and are "
+                                   "sent when VictoriaMetrics takes them again."))
+            if not self._history_failing:
+                self._history_failing = True
+                self.events.add_system_event(now, "server", f"History not saved since {when:%H:%M} - {why}", 4)
+        elif since is None and self._history_failing:
+            self._history_failing = False
+            self.events.add_system_event(now, "server", "History is being saved again", 0)
 
     async def stop(self) -> None:
         if self.scheduler is not None:              # 1.6.0: the All-Stop's MQTT subscriptions say goodbye
@@ -434,6 +467,8 @@ class Runtime:
         return {"ok": not dead and self.events is not None, "dead_tasks": dead, "version": __version__,
                 "mode": self.mode, "deploy": self.settings.deploy, "tsdb": self.tsdb.kind if self.tsdb else None,
                 "tsdb_error": getattr(self.tsdb, "last_error", None),
+                "tsdb_failing_s": (round(time.time() - self.tsdb.failing_since)
+                                   if getattr(self.tsdb, "failing_since", None) else 0),
                 "tsdb_buffer": len(getattr(self.tsdb, "buffer", []) or []),
                 "backfill_pct": round(self.progress.pct, 1), "collector_running": bool(sch and sch.running),
                 "last_tick": sch.last_tick if sch else None, "loop_ms": round(sch.loop_lag_ms, 1) if sch else None,

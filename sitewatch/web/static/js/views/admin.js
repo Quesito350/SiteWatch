@@ -40,7 +40,7 @@ export function adminView(root, nav) {
       head.lastChild.remove();
       load();
     } }));
-    body.append(updatesPanel(status.updates), feedbackPanel(nav, () => alive), problemPanel(status, () => alive), reportPanel(status), mapPanel(status), livePanel(status),
+    body.append(updatesPanel(status.updates), feedbackPanel(nav, () => alive), problemPanel(status, () => alive), logsPanel(status.reads, () => alive), reportPanel(status), mapPanel(status), livePanel(status),
       discoveryPanel(nav, () => alive), speedPanel(status.speed), secretsPanel(status.secrets, status.secrets_file, status.inventory_file), eventsPanel(nav));
   }
 
@@ -248,10 +248,60 @@ function problemPanel(st, isAlive) {
     h("div", { class: "fields" },
       h("label", { class: "field" }, h("span", { text: "Ticket page - Support and Test Tickets (its link)" }), url),
       h("label", { class: "field" }, h("span", { text: "Location on the ticket" }), loc)),
-    h("div", { class: "actions-row" }, save,
-      h("a", { class: "btn", href: "/api/admin/log", text: "Download the log",
-        title: "The server's log (the newest 4 MB, kept across restarts) - passwords and tokens masked" })),
-    msg, h("h3", { text: "Kept reports" }), list);
+    h("div", { class: "actions-row" }, save),
+    msg, h("h3", { text: "Kept reports" }), list,
+    h("p", { class: "muted small", text: "Each kept report has what SiteWatch read in the 2 hours before it (reads.log) and "
+      + "every device's status (devices-now.csv). The ticket names the report - attach its zip to the ticket." }));
+}
+
+// Logs (1.7.0, readlog.py): the server's log and what SiteWatch read, in one zip; "every check" for a while
+function logsPanel(reads = {}, isAlive = () => true) {
+  const msg = h("div", { class: "form-msg", role: "status" });
+  const range = h("select", { "aria-label": "How far back" },
+    h("option", { value: "1h", text: "The last hour" }),
+    h("option", { value: "24h", text: "The last 24 hours", selected: true }),
+    h("option", { value: "all", text: "Everything kept (up to about 10 days)" }));
+  const link = h("a", { class: "btn primary", href: "/api/admin/log?range=24h", text: "Download the logs",
+    title: "A zip: sitewatch.log, reads.log, devices-now.csv and about.txt - passwords and tokens masked, no positions" });
+  range.addEventListener("change", () => { link.href = `/api/admin/log?range=${encodeURIComponent(range.value)}`; });
+  const level = h("p", {});
+  const every = h("button", { class: "btn", type: "button" });
+  let st = reads;
+  let timer = null;
+  function show() {
+    const left = st.detail_until ? Math.max(0, Math.ceil((st.detail_until * 1000 - Date.now()) / 60000)) : 0;
+    if (st.detail_until && left > 0) {
+      setText(level, `Every check is being logged until ${fmtWhen(st.detail_until)} - ${left} min left`
+        + (st.detail_by ? ` (turned on by ${st.detail_by}).` : "."));
+      setText(every, "Back to the normal level");
+    } else {
+      setText(level, st.file === false ? "The read log can't be written (the server's logs folder) - only sitewatch.log is kept."
+        : "Normal level: a full line for each device every 10 minutes, and a line whenever a device's status, error or "
+          + "firmware / address / link changes.");
+      setText(every, "Log every check for 30 minutes");
+      if (timer) { clearInterval(timer); timer = null; }
+    }
+  }
+  every.addEventListener("click", async () => {
+    every.disabled = true;
+    const on = !(st.detail_until && st.detail_until * 1000 > Date.now());
+    try {
+      st = await post("/api/admin/reads-detail", { minutes: on ? 30 : 0 });
+      setText(msg, on ? "On for 30 minutes: every check of every device, every All-Stop message and every Mobius query "
+        + "is logged. Then download the logs - or Report a problem: its zip has the last 2 hours." : "Back to the normal level.");
+      if (on && !timer) timer = setInterval(() => { if (!isAlive()) { clearInterval(timer); timer = null; return; } show(); }, 30000);
+    } catch (e) { setText(msg, e.message); }
+    every.disabled = false;
+    show();
+  });
+  show();
+  if (st.detail_until && !timer) timer = setInterval(() => { if (!isAlive()) { clearInterval(timer); timer = null; return; } show(); }, 30000);
+  return h("section", { class: "panel pad", id: "logs-panel" }, h("h2", { text: "Logs" }),
+    h("p", { class: "muted", text: "What SiteWatch read from each device and shared source (SNMP, HTTP, Modbus, Mobius, the "
+      + "All-Stop broker), the server's own messages and every device's status now, in one zip for an admin or a ticket. "
+      + "Passwords, keys, GNSS positions and people's names are never in it." }),
+    h("div", { class: "fields" }, h("label", { class: "field" }, h("span", { text: "How far back" }), range)),
+    level, h("div", { class: "actions-row" }, link, every), msg);
 }
 
 function fbRow(x, d, nav, reload) {

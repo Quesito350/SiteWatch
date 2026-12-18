@@ -13,6 +13,7 @@ from typing import Protocol
 
 from .catalog import type_spec
 from .model import CompResult
+from .readlog import READS
 
 log = logging.getLogger("sitewatch.scheduler")
 
@@ -100,13 +101,19 @@ class Scheduler:
             self._close(p)
 
     async def _poll(self, p, now: float) -> list[CompResult]:
+        t0 = time.perf_counter()
         try:
-            return await asyncio.wait_for(p.poll(now), timeout=p.timeout)
+            results = await asyncio.wait_for(p.poll(now), timeout=p.timeout)
         except asyncio.TimeoutError:
-            return [CompResult(cid, now, False, error="timeout") for cid in p.comp_ids]
+            results = [CompResult(cid, now, False, error="timeout") for cid in p.comp_ids]
         except Exception as e:  # noqa: BLE001 - a broken driver must never stop the loop
             log.exception("poller for %s failed", p.comp_ids)
-            return [CompResult(cid, now, False, error=f"driver error: {type(e).__name__}") for cid in p.comp_ids]
+            results = [CompResult(cid, now, False, error=f"driver error: {type(e).__name__}") for cid in p.comp_ids]
+        ms = round((time.perf_counter() - t0) * 1000, 1)       # 1.7.0: how long the check took (the read log)
+        for r in results or ():
+            if not r.duration_ms:
+                r.duration_ms = ms
+        return results
 
     async def run(self) -> None:
         self.running = True
@@ -128,6 +135,7 @@ class Scheduler:
                     batches = await asyncio.gather(*(self._poll(p, now) for p in ready))
                     results = [r for b in batches for r in b]
                     self.pipeline.ingest(results, now)
+                    READS.checks(results, poller_of)          # 1.7.0: data/logs/reads.log (readlog.py)
                     for p in ready:
                         due[id(p)], last[id(p)] = now + p.interval, now
                     # a device stopped answering: check the device in front of it right away,

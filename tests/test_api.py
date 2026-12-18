@@ -50,7 +50,7 @@ def test_history_endpoints(client):
     sp = client.get("/api/history/sparklines", params={"ids": "trailer-48,autocar-2846", "from": now - 86400}).json()
     assert sp["trailer-48"]["metric"] == "power_soc_pct"
     st = client.get("/api/history/status", params={"ids": "trailer-48", "from": now - 86400}).json()
-    assert st["trailer-48"][0][0] == pytest.approx(now - 86400, abs=5)
+    assert st["trailer-48"][0][0] == pytest.approx(now - 86400, abs=15)      # 1.7.0: times rounded to 10 s, shared
     av = client.get("/api/availability", params={"ids": "trailer-46,vehicles", "from": now - 86400}).json()
     assert 0 <= av["trailer-46"]["pct"] <= 100
 

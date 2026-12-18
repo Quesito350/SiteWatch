@@ -9,7 +9,9 @@ check on top. The dashboard pages themselves stay open to everyone.
 
 from __future__ import annotations
 
+import asyncio
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -20,6 +22,7 @@ from ..auth import COOKIE, HASH_ENV, MAX_AGE_S, Session
 from .. import feedback as fb, logbuffer, problem_report
 from ..config import mask, secret
 from ..github import UpdateError
+from ..readlog import DETAIL_MAX_MIN, READS
 from ..notify import GRAPH_ENV, SMTP_PASS_ENV, SMTP_USER_ENV, TEAMS_ENV
 from ..site_settings import validate
 from ..stalls import METER
@@ -173,7 +176,7 @@ async def status(request: Request, who: Session = Depends(require_admin)):
     names = secret_list(r)
     return {"name": who.name, "updates": r.updates.public_status(), "report": r.reports.public_status(),
             "settings": r.settings_state.data, "secrets": names, "speed": METER.summary(),
-            "secrets_file": secrets_file(r, names), "inventory_file": inventory_file(r)}
+            "secrets_file": secrets_file(r, names), "inventory_file": inventory_file(r), "reads": READS.status()}
 
 
 # -- Server speed (stalls.py) ------------------------------------------------------
@@ -200,7 +203,10 @@ class ProblemIn(BaseModel):
 @router.post("/problem-report")
 async def problem_report_zip(request: Request, body: ProblemIn, who: Session = Depends(require_admin)):
     r = rt(request)
-    name, data = problem_report.build(r, who.name, body.note, body.browser, secret_list(r), logbuffer.install().text())
+    now = time.time()
+    reads = await asyncio.to_thread(READS.text, now - problem_report.READS_HOURS * 3600)
+    name, data = problem_report.build(r, who.name, body.note, body.browser, secret_list(r), logbuffer.install().text(),
+                                      now=now, reads=reads)
     _event(request, "Problem report downloaded", 0, who.name)
     return Response(content=data, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -223,18 +229,36 @@ async def problem_report_file(request: Request, rid: str, who: Session = Depends
 
 
 @router.get("/log")
-async def download_log(request: Request, who: Session = Depends(require_admin)):
-    """The server's log (0.10.0): the newest 4 MB of data/logs/sitewatch.log and the file before it,
-    secrets masked; the in-memory lines when the file can't be written."""
-    import datetime as dt
-    from pathlib import Path
-    from zoneinfo import ZoneInfo
+async def download_log(request: Request, span: str = Query("24h", alias="range"), who: Session = Depends(require_admin)):
+    """Download the logs (1.7.0): one zip with sitewatch.log (the server's own messages, its newest 4 MB),
+    reads.log (what SiteWatch read, for the range: 1h / 24h / all), devices-now.csv and about.txt - every text
+    masked, no positions (problem_report.logs_zip)."""
+    if span not in problem_report.LOG_RANGES:
+        raise HTTPException(400, "range must be 1h, 24h or all")
     r = rt(request)
-    text = logbuffer.file_text(Path(r.settings.data_dir) / "logs") or logbuffer.install().text()
-    stamp = dt.datetime.now(ZoneInfo(r.inv.site.timezone))
-    _event(request, "Log downloaded", 0, who.name)
-    return Response(content=(mask(text) or "(the log is empty)").encode("utf-8"), media_type="text/plain; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="sitewatch-log-{r.inv.site.id}-{stamp:%Y%m%d-%H%M}.txt"'})
+    now = time.time()
+    hours = problem_report.LOG_RANGES[span]
+    name, files = problem_report.logs_head(r, who.name, span, secret_list(r), now)
+    data = await asyncio.to_thread(problem_report.logs_zip, Path(r.settings.data_dir) / "logs",
+                                   None if hours is None else now - hours, files)
+    _event(request, f"Logs downloaded ({problem_report.LOG_RANGE_TEXT[span]})", 0, who.name)
+    return Response(content=data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+class ReadsDetailIn(BaseModel):
+    minutes: float = 30
+
+
+@router.post("/reads-detail")
+async def reads_detail(request: Request, body: ReadsDetailIn, who: Session = Depends(require_admin)):
+    """Log every check for a while (1.7.0, readlog.py) - 0 goes back to the normal level."""
+    if not 0 <= body.minutes <= DETAIL_MAX_MIN:
+        raise HTTPException(400, f"minutes must be 0-{DETAIL_MAX_MIN}")
+    READS.detail(body.minutes, who.name)
+    _event(request, f"Every check logged for {body.minutes:.0f} minutes" if body.minutes
+           else "Read log back to the normal level", 0, who.name)
+    return READS.status()
 
 
 # -- updates -------------------------------------------------------------------

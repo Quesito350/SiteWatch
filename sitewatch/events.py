@@ -50,6 +50,7 @@ class EventStore:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.lock = threading.Lock()
+        self.changed = 0                 # 1.7.0: goes up with every write - part of a shared answer's key (web/shared.py)
         if self.path != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=NORMAL")
@@ -120,6 +121,7 @@ class EventStore:
                 "INSERT INTO status_changes(ts,node_id,node_kind,old,new,reason,suppressed) VALUES(?,?,?,?,?,?,?)",
                 rows)
             self.db.execute("COMMIT")
+            self.changed += 1
 
     def add_info_changes(self, rows: list[tuple]) -> None:
         """rows: (ts, comp_id, key, old, new) - an address or firmware that changed."""
@@ -129,6 +131,7 @@ class EventStore:
             self.db.execute("BEGIN")
             self.db.executemany("INSERT INTO info_changes(ts,comp_id,key,old,new) VALUES(?,?,?,?,?)", rows)
             self.db.execute("COMMIT")
+            self.changed += 1
 
     def info_events(self, start: float, end: float, node_ids: list[str] | None = None,
                     limit: int = 500) -> list[dict]:
@@ -149,6 +152,7 @@ class EventStore:
         with self.lock:
             self.db.execute("INSERT INTO system_events(ts,kind,level,text,actor) VALUES(?,?,?,?,?)",
                             (ts, kind, int(level), text, actor))
+            self.changed += 1
 
     def system_events(self, start: float, end: float, limit: int = 500, kinds: tuple[str, ...] | None = None
                       ) -> list[dict]:
@@ -226,6 +230,7 @@ class EventStore:
 
     def prune(self, before_ts: float) -> None:
         with self.lock:
+            self.changed += 1
             self.db.execute("DELETE FROM status_changes WHERE ts < ?", (before_ts,))
             self.db.execute("DELETE FROM info_changes WHERE ts < ?", (before_ts,))
             self.db.execute("DELETE FROM system_events WHERE ts < ?", (before_ts,))

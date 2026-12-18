@@ -51,6 +51,7 @@ LON = re.compile(r"^(lon|lng|long|longitude)$", re.IGNORECASE)
 SPANS = {"1h": "10s", "6h": "1m", "24h": "4m", "7d": "30m"}     # a history chart's span -> its bucket
 MAX_POINTS = 400
 HISTORY_CACHE_S = 60.0
+HISTORY_AT_ONCE = 2         # 1.7.0: chart queries on Mobius's InfluxDB at a time, however many people are watching
 
 
 def norm(name) -> str:
@@ -83,6 +84,9 @@ class MobiusExplorer:
         self.error: str | None = None
         self.last_ok: float | None = None
         self._history: dict[tuple, tuple[float, dict]] = {}
+        self._history_running: dict[tuple, asyncio.Future] = {}     # 1.7.0: one query per chart at a time
+        self._history_slots = asyncio.Semaphore(HISTORY_AT_ONCE)
+        self.history_queries = 0
 
     @staticmethod
     def _names(inv) -> dict[str, str]:
@@ -264,13 +268,28 @@ class MobiusExplorer:
         hit = self._history.get(key)
         if hit and now - hit[0] < HISTORY_CACHE_S:
             return hit[1]
+        task = self._history_running.get(key)          # 1.7.0: viewers asking at the same moment share one query
+        if task is None:
+            task = asyncio.ensure_future(self._history_query(row, key, m, f, span, now))
+            self._history_running[key] = task
+
+            def done(t, key=key):
+                self._history_running.pop(key, None)
+                if not t.cancelled():
+                    t.exception()                    # retrieved: no "never retrieved" warning
+            task.add_done_callback(done)
+        return await asyncio.shield(task)
+
+    async def _history_query(self, row: dict, key: tuple, m: str, f: str, span: str, now: float) -> dict:
         q = row["_q"]
         where = " AND ".join([f"{q_ident(q['who'])} = {q_str(q['value'])}"]
                              + [f"{q_ident(k)} = {q_str(v)}" for k, v in q["tags"].items()])
         sql = (f"SELECT mean({q_ident(row['_field'])}) FROM {q_ident(m)} WHERE {where} AND time > now() - {span} "
                f"GROUP BY time({SPANS[span]}) fill(none)")
-        async with self._client() as c:
-            series = await c.query(sql, q["db"])
+        async with self._history_slots:
+            self.history_queries += 1
+            async with self._client() as c:
+                series = await c.query(sql, q["db"])
         points = [[t, v] for ser in series for t, v in (ser.get("values") or [])
                   if isinstance(t, (int, float)) and isinstance(v, (int, float)) and not isinstance(v, bool)]
         out = {"m": m, "f": f, "span": span, "points": sorted(points)[-MAX_POINTS:]}

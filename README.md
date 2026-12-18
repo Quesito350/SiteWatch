@@ -129,7 +129,7 @@ python run.py build-inventory ..\sites\devices.xlsx --site mendon --out ..\sites
 - **Mobius clients** (0.9.6): the Control Room tab and the Mobius Server's page list every client PC Mobius reports, with its CPU, memory, disk, frame rate and Mobius uptime (values from the Mobius map's `mobius_client` rows).
 - **Server speed** (0.9.6): **Admin → Server speed** shows how often the server was held up; ping and port times measured meanwhile are left out instead of raising latency alarms.
 - **Feedback** (header, 0.9.5): anyone sends a request, a problem or an idea - no sign-in, the name is optional. Admins see the list on **Admin → Feedback** and set each one's status (New, Planned, In progress, Done, Won't do) and a note; every change is in Events, and the morning report lists the new and open ones.
-- **Report a problem** (header, 0.10.0: anyone): say what's wrong and press Create ticket, then Copy the ticket and open the page - on the Support and Test Tickets page (it opens it as a Network problem), Paste from SiteWatch + Ctrl+V fills the form with the dashboard's error log attached; the person picks their team and submits it there. The full report (version, status, 7 days of events, log lines, the inventory, the page's errors - never secrets) stays on the server: Admin → Report a problem lists them, sets the page's link, and has **Download the log**. A red dot on the button means the page caught an error.
+- **Report a problem** (header, 0.10.0: anyone): say what's wrong and press Create ticket, then Copy the ticket and open the page - on the Support and Test Tickets page (it opens it as a Network problem), Paste from SiteWatch + Ctrl+V fills the form with the dashboard's error log attached; the person picks their team and submits it there. The full report (version, status, 7 days of events, log lines, the inventory, the page's errors - never secrets) stays on the server: Admin → Report a problem lists them and sets the page's link. Since 1.7.0 each kept report also has what SiteWatch read in the 2 hours before it, and the ticket names the report so it can be attached. A red dot on the button means the page caught an error.
 - **Solar charger** (1.4.0): a Cerbo GX finds its solar charger's Modbus unit by itself (devices.xlsx's **Modbus unit** column is no longer needed); the charge state and daily yield follow, and Events says which unit. A Cerbo whose Modbus TCP is off reads nothing - turn it on (Settings → Services → Modbus TCP). Since 1.4.2 the load is worked out from the battery and the solar when the Cerbo's "Has DC system" is off, and a battery that reads more charging than the solar and chargers give (a stuck battery monitor) is a Warning after 30 minutes.
 - **The vehicle's router** (1.4.0): the address a Mobius vehicle is pinged at is its **Router**, in the path between the radio and the VCU; over SNMPv3 (`VEHICLE_ROUTER_SNMP_USER` / `_AUTH` / `_PRIV`) its make and model, CPU, memory, WAN traffic and temperature. Routers get SNMP with Router Config Tool 3.28.0; until then they are pinged only and say so.
 - **Celona cells** (1.4.0): the Sites sheet's **Celona customer ID** and `CELONA_API_KEY` in secrets.env give every Celona AP a card and a Map pin (Layers → Celona cells) from the Celona Orchestrator, the Edge a Control Room card. Down = Critical; a radio down, SAS not authorized or PTP not synced = Warning.
@@ -147,6 +147,52 @@ python run.py build-inventory ..\sites\devices.xlsx --site mendon --out ..\sites
 - **A resizable Overview** (1.0.0): drag the handles between the panels (their widths) and the bar above the map (its height); **A−** / **A+** size the panels' text and chips; **Reset layout**. Each browser keeps its own, for the normal page and full screen apart.
 - **All the data** (0.11.0): a vehicle's **Mobius data** lists every value Mobius has for it (every table, kept with its age after it parks), with a filter, CSV and a chart for any number; a Rajant's, Tachyon's or switch's page has **All SNMP values** - Read all values, then filter by name, number or section, or download the CSV.
 - **Tower coverage** (0.10.0): Coverage m (and Antenna bearing / Beam width for a sector) on the Groups sheet; the map's Layers → Coverage shows each tower's planned range.
+
+## How many viewers (1.7.0)
+
+SiteWatch's device checks and its web pages share one work loop, so the app uses at most one CPU core whatever the server has; the Linux server's 2 CPUs / 4 GB are enough. What costs is the Overview's charts, which every open page asks for once a minute - since 1.7.0 they are worked out once and shared by everyone looking at the same thing, and the dashboard's files stay in each browser until the next update.
+
+Measured on a laptop with the simulated Mendon site (80 devices) and VictoriaMetrics, the load test running on the same laptop; CPU is the app's, in % of one core:
+
+| | 1.6.0 | 1.7.0 |
+|---|---|---|
+| 300 viewers arriving over 2 minutes, then 2 minutes watching | about 65%, no errors | 9% (15% at most), no errors; charts 12 ms (median) |
+| 300 viewers opening it within 10 seconds | pages 5-37 s, device checks 108 s behind, history saving stuck until a restart | pages 12 ms (median), 95% within 2 s, the slowest 5.7 s; checks under 1 s behind; saving OK; no errors |
+| Opening the page again | about 46 requests | 10 requests (the files come from the browser's cache) |
+
+On the test PC with real data, 1.6.0 used about 23% of a core for 50 viewers (charts 167 ms median). The 1.7.0 numbers there are still to be measured (run 50, 100, 200 and 300).
+
+**Run the load test** (`tools\loadtest.py`, Python 3.10+ with httpx and websockets; it only reads):
+
+```powershell
+python -I tools\loadtest.py http://<server>:8080 300 120 120
+```
+
+- the arguments: viewers, the seconds they arrive over (keep it 60 or more on a server people rely on), the seconds everyone keeps watching
+- each run writes `tools\logs\<date_time>_<N>viewers.log` (a line every 5 s and the results) and `.csv` (the timeline, for Excel)
+- run from another PC, start `tools\cpu-log.ps1 -Minutes 6` on the server at the same time for its CPU (it reads `docker stats`)
+- on the test install itself, from the folder holding `loadtest.py`: `docker run --rm --network sitewatch-dev_sw -v ${PWD}:/load ghcr.io/quesito350/sitewatch:latest python -I /load/loadtest.py http://app:8080 50 60 120`
+
+## Logs for a ticket (1.7.0)
+
+**Admin → Logs → Download the logs** gives one zip for an admin or a ticket:
+
+| File | What |
+|---|---|
+| `sitewatch.log` | the server's own messages: warnings, errors, updates, sign-ins (its newest 4 MB) |
+| `reads.log` | what SiteWatch read, for the last hour, 24 hours (the default) or everything kept (about 10 days) |
+| `devices-now.csv` | every device's status now: name, type, group, address, status and why, when it last answered, its last error, values and info |
+| `about.txt` | version, health, notes, settings and which secrets are set (never their values) |
+
+`reads.log` has a line per device check - how it was read (SNMP v2c / v3, HTTP, Modbus, Mobius, ping), the answer or the error, how long it took, the values and the info:
+
+```
+2026-12-18 14:02:11  CHECK  Trailer 1 · Rajant BreadCrumb (t1-bc) rajant 192.0.2.12 ping + SNMP v3  OK  41 ms  OK | ping_rtt_ms=4.1 rajant_peers=3 | firmware=11.31.1
+```
+
+- **Normal level** (always on): a full line for each device every 10 minutes, and a line whenever its status, its error or its firmware / address / link changes - so a failure is there when it starts and every 10 minutes while it lasts. Also the Mobius InfluxDB (a summary a minute; an error when it starts or changes, and every 10 minutes while it lasts), the All-Stop broker (connected, refused with the reason, lost; each RUN / STOP / FAIL change; messages a minute by sender) and VictoriaMetrics' saving.
+- **Log every check for 30 minutes** (the button next to it): every check of every device, every All-Stop message and every Mobius query, then back to normal by itself. Turn it on while chasing a problem, then download the logs - or Report a problem, whose kept report has the last 2 hours.
+- Never in them: passwords, keys and tokens (masked), GNSS positions, people's names, Mobius's own rows (only SiteWatch's values made from them, and query counts and ages).
 
 ## Discovery scan: find devices on the network (0.9.0)
 
@@ -222,6 +268,7 @@ In live mode each device is pinged and its ports checked, and its **reader** ask
 | `deploy\` | the server: `install.sh`, `compose.yaml`, `Dockerfile`, the host updater `sw_updater.py` and its systemd units, `requirements.lock`, the hardware test checklist |
 | `tools\fetch_wheels.py` | Linux Python packages for the server image (`deploy\wheels`, in the zip only) |
 | `tools\fetch_images.py` | the Docker images for an offline server (`..\images\`) |
+| `tools\loadtest.py`, `tools\cpu-log.ps1` | the load test (1.7.0): N simulated people with the Overview open, and the server's CPU while it runs - see *How many viewers* |
 | `tests\` | `python -m pytest` (VictoriaMetrics tests run when `tools\vm\` has the exe) |
 | `build.bat` | wheels, tests, then release zip, then publish to GitHub (`build.bat nopublish` to skip) |
 | `ARCHITECTURE.md`, `REQUIREMENTS.md` | design and requirements, updated every version |

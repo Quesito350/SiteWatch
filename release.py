@@ -55,7 +55,7 @@ IMAGE_WAIT_S = 20 * 60
 DEFAULT_KEEP = 5
 
 INCLUDE = ["sitewatch", "examples", "tests", "deploy", "tools/fetch_vm.py", "tools/fetch_wheels.py",
-           "tools/fetch_images.py", "run.py", "run_demo.bat", "build.bat", "release.py", "requirements.txt",
+           "tools/fetch_images.py", "tools/loadtest.py", "tools/cpu-log.ps1", "run.py", "run_demo.bat", "build.bat", "release.py", "requirements.txt",
            "requirements-dev.txt", "pytest.ini", "README.md", "ARCHITECTURE.md", "REQUIREMENTS.md", ".gitattributes",
            "compose.yaml", "compose.build.yaml", ".env.example", ".github"]
 SKIP_PARTS = {"__pycache__", ".pytest_cache", "vm", ".git"}

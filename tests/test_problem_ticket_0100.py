@@ -2,8 +2,10 @@
 and a ticket comes back for the Network Change Requests page (#sw= contract, problem_ticket.py) with a
 masked error-log excerpt. Admin → Download the log: the log file kept across restarts, masked."""
 
+import io
 import logging
 import time
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -136,7 +138,9 @@ def test_log_file_and_download(client, tmp_path):
     _admin(client)
     r = client.get("/api/admin/log")
     assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
-    assert "refused" in r.text and "pw-LOG-secret" not in r.text
+    z = zipfile.ZipFile(io.BytesIO(r.content))            # 1.7.0: Download the logs is a zip
+    text = z.read("sitewatch.log").decode("utf-8")
+    assert "refused" in text and all("pw-LOG-secret" not in z.read(n).decode("utf-8") for n in z.namelist())
     # the file rotates and the download keeps to the newest part, starting on a whole line
     h = logbuffer.install_file(tmp_path / "logs")
     try:

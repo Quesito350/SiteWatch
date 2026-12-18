@@ -7,6 +7,31 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.7.0", "2026-12-18", [
+        "Many people can watch at once: the Overview's charts are worked out once and shared by everyone looking at "
+        "the same thing (one history query per kind of chart instead of one per card), live updates are built once "
+        "for every open page, and the dashboard's files are kept by each browser until the next update - opening "
+        "the page again asks the server for about 10 things instead of about 50. Tested with 300 simulated viewers, including 300 "
+        "opening the page within 10 seconds.",
+        "Saving the history can't be held up by people watching: it has its own connections to VictoriaMetrics, at "
+        "most 8 chart queries run at a time, and connections that get stuck are built again by themselves. If the "
+        "history still isn't saved for 5 minutes, \"What's checked\" says so and Events has a line - and another "
+        "when it is saved again.",
+        "Mobius charts: many people opening the same chart at the same moment make one query, and at most 2 run on "
+        "Mobius's InfluxDB at a time.",
+        "A log of what SiteWatch read (reads.log): each device check - how it was read (SNMP v2c / v3, HTTP, "
+        "Modbus, Mobius, ping), the answer or the error and how long it took, its values and info - as a full line "
+        "for every device every 10 minutes and a line whenever a device's status, error, firmware, address or link "
+        "changes; the Mobius InfluxDB queries (a summary a minute, and its errors as a device's); the All-Stop broker (connected, "
+        "refused, lost, each RUN / STOP / FAIL change, messages a minute by sender); VictoriaMetrics' saving. "
+        "About 10 days are kept. Passwords and keys are masked; GNSS positions and people's names are never in it.",
+        "Admin → Logs: Download the logs gives one zip - the server's log, the read log for the last hour, 24 "
+        "hours or everything kept, every device's status now (devices-now.csv) and about.txt - for an admin or a "
+        "ticket. \"Log every check for 30 minutes\" logs every check of every device, every All-Stop message and "
+        "every Mobius query while a problem is being chased, then goes back by itself.",
+        "Report a problem: the kept report also has the read log's last 2 hours and devices-now.csv, and the ticket "
+        "says which report it is (Admin → Report a problem → Kept reports) so it can be attached.",
+    ]),
     ("1.6.0", "2026-12-17", [
         "Firmware on every device that gives one: Rajants (from their SNMP description), MikroTik routers (RouterOS, "
         "and RouterBOOT - with \"... can be installed\" when an upgrade waits for a reboot), Westermo (WeOS), Starlink "

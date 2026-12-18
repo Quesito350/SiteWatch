@@ -14,6 +14,7 @@ import asyncio
 import bisect
 import logging
 import math
+import re
 import time
 from array import array
 from typing import Iterable
@@ -116,6 +117,16 @@ class MemoryTSDB:
             out.append({"labels": dict(key[1]), "points": pts})
         return out
 
+    async def query_range_many(self, name: str, comps: list[str], start: float, end: float, step: float,
+                               agg: str = "avg") -> dict[str, list[list[float]]]:
+        """query_range for several components at once: {comp: points} (the first series of each)."""
+        out: dict[str, list[list[float]]] = {}
+        for c in comps:
+            res = await self.query_range(name, {"comp": c}, start, end, step, agg)
+            if res:
+                out[c] = res[0]["points"]
+        return out
+
     async def aggregate(self, name: str, match: dict, start: float, end: float, fn: str) -> float | None:
         vals: list[float] = []
         for key in self._keys(name, match):
@@ -152,19 +163,65 @@ def line_protocol(points: Iterable[Point], measurement: str = "sw") -> list[str]
     return out
 
 
+QUERIES_AT_ONCE = 8        # 1.7.0: history queries in flight at a time; the others wait without a connection
+STUCK_AFTER = 2            # PoolTimeouts in a row that mean a client's connections are stuck: build it again
+
+
 class VictoriaTSDB:
-    """VictoriaMetrics over HTTP. Writes are buffered and sent in the background."""
+    """VictoriaMetrics over HTTP. Writes are buffered and sent in the background.
+
+    1.7.0: saving has its own client, so viewers' chart queries can never hold up the history being saved;
+    at most QUERIES_AT_ONCE queries run at a time; and a client whose connection pool is stuck (STUCK_AFTER
+    PoolTimeouts in a row - seen after 300 viewers opened the dashboard within 10 s) is closed and built again."""
     kind = "victoriametrics"
     PREFIX = "sw_"
 
     def __init__(self, url: str, timeout: float = 10.0, max_buffer: int = 2_000_000):
         self.url = url.rstrip("/")
-        self.client = httpclient.client(timeout=timeout)
+        self.timeout = timeout
+        self.writer = self._new_client(2)
+        self.client = self._new_client(QUERIES_AT_ONCE + 2)          # queries + ping
+        self._queries = asyncio.Semaphore(QUERIES_AT_ONCE)
+        self._stuck = {"writer": 0, "client": 0}
+        self.rebuilt = 0
         self.buffer: list[str] = []
         self.max_buffer = max_buffer
         self.last_write_ok: float | None = None
         self.last_error: str | None = None
+        self.failing_since: float | None = None      # the first write that failed, while saving keeps failing
         self.points_written = 0
+        self.queries = 0
+        self.slowest_query_ms = 0.0
+
+    def _new_client(self, connections: int) -> httpx.AsyncClient:
+        return httpclient.client(timeout=self.timeout,
+                                 limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections))
+
+    def _pool(self, which: str, e: Exception | None) -> None:
+        """Count PoolTimeouts in a row for one client; after STUCK_AFTER, replace it (the old one is closed in
+        the background - a stuck pool may never finish closing)."""
+        if not isinstance(e, httpx.PoolTimeout):
+            self._stuck[which] = 0
+            return
+        self._stuck[which] += 1
+        if self._stuck[which] < STUCK_AFTER:
+            return
+        self._stuck[which] = 0
+        old = getattr(self, which)
+        setattr(self, which, self._new_client(2 if which == "writer" else QUERIES_AT_ONCE + 2))
+        self.rebuilt += 1
+        log.warning("VictoriaMetrics: the %s connections were stuck - built them again",
+                    "saving" if which == "writer" else "query")
+
+        async def close_old():
+            try:
+                await asyncio.wait_for(old.aclose(), 5)
+            except Exception:  # noqa: BLE001 - it is being thrown away
+                pass
+        try:
+            asyncio.get_running_loop().create_task(close_old())
+        except RuntimeError:
+            pass
 
     def write(self, points: Iterable[Point]) -> None:
         pts = list(points)
@@ -177,18 +234,24 @@ class VictoriaTSDB:
         while self.buffer:
             chunk = self.buffer[:20000]
             try:
-                r = await self.client.post(f"{self.url}/write", content="\n".join(chunk).encode())
+                r = await self.writer.post(f"{self.url}/write", content="\n".join(chunk).encode())
                 r.raise_for_status()
             except httpx.HTTPError as e:
-                self.last_error = f"write failed: {e or type(e).__name__}"      # some httpx errors have no text
+                self._pool("writer", e)
+                self.last_error = f"write failed: {str(e) or type(e).__name__}"    # some httpx errors have no text
+                if self.failing_since is None:
+                    self.failing_since = time.time()
                 log.warning("VictoriaMetrics %s", self.last_error)
                 return
+            self._pool("writer", None)
             del self.buffer[: len(chunk)]
             self.last_write_ok = time.time()
             self.last_error = None
+            self.failing_since = None
 
     async def close(self) -> None:
         await self.flush()
+        await self.writer.aclose()
         await self.client.aclose()
 
     def prune(self, now: float) -> None:
@@ -200,8 +263,17 @@ class VictoriaTSDB:
         return f"{cls.PREFIX}{name}{{{inner}}}"
 
     async def _get(self, path: str, params: dict) -> list[dict]:
-        r = await self.client.get(f"{self.url}{path}", params=params)
-        r.raise_for_status()
+        async with self._queries:
+            t0 = time.perf_counter()
+            try:
+                r = await self.client.get(f"{self.url}{path}", params=params)
+                r.raise_for_status()
+            except httpx.HTTPError as e:
+                self._pool("client", e)
+                raise
+            self._pool("client", None)
+            self.queries += 1
+            self.slowest_query_ms = max(self.slowest_query_ms, (time.perf_counter() - t0) * 1000)
         body = r.json()
         if body.get("status") != "success":
             raise RuntimeError(body.get("error", "query failed"))
@@ -219,6 +291,30 @@ class VictoriaTSDB:
         for s in res:
             labels = {k: v for k, v in s["metric"].items() if k != "__name__"}
             out.append({"labels": labels, "points": [[float(t), float(v)] for t, v in s["values"]]})
+        return out
+
+    async def query_range_many(self, name: str, comps: list[str], start: float, end: float, step: float,
+                               agg: str = "avg") -> dict[str, list[list[float]]]:
+        """query_range for several components in one query (comp=~"a|b|c"): {comp: points}, the first series of
+        each. 1.7.0, for the cards' sparklines."""
+        if not comps:
+            return {}
+        if len(comps) == 1:
+            res = await self.query_range(name, {"comp": comps[0]}, start, end, step, agg)
+            return {comps[0]: res[0]["points"]} if res else {}
+        alts = "|".join(re.escape(c) for c in comps)
+        sel = f'{self.PREFIX}{name}{{comp=~"{_esc_label_value(alts)}"}}'
+        win = f"{int(step)}s"
+        q = (f"quantile_over_time(0.95, {sel}[{win}])" if agg == "p95"
+             else f"{agg}_over_time({sel}[{win}])")
+        res = await self._get("/api/v1/query_range", {"query": q, "start": start, "end": end,
+                                                      "step": f"{int(step)}s", "nocache": "1"})
+        out: dict[str, list[list[float]]] = {}
+        for s in res:
+            c = s["metric"].get("comp")
+            if c in out or c not in comps:
+                continue
+            out[c] = [[float(t), float(v)] for t, v in s["values"]]
         return out
 
     async def aggregate(self, name: str, match: dict, start: float, end: float, fn: str) -> float | None:

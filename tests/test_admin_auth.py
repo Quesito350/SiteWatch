@@ -211,7 +211,8 @@ def test_problem_report_is_admin_only_and_never_holds_secrets(client, monkeypatc
     assert re.match(r'attachment; filename="sitewatch-report-mendon-\d{8}-\d{4}\.zip"', r.headers["content-disposition"])
     z = zipfile.ZipFile(io.BytesIO(r.content))
     assert set(z.namelist()) == {"report.txt", "status.json", "events.json", "log.txt", "browser-errors.json",
-                                 "updates.json", "morning-report.json", "inventory.yaml"}
+                                 "updates.json", "morning-report.json", "inventory.yaml",
+                                 "reads.log", "devices-now.csv"}              # 1.7.0
     everything = "\n".join(z.read(n).decode("utf-8") for n in z.namelist())
     assert planted not in everything and "scrypt:" not in everything and PW not in everything
     report = z.read("report.txt").decode("utf-8")

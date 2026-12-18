@@ -11,6 +11,7 @@ from .catalog import (ACCESS_TYPES, NETWORKS, OWN_LINK_TYPES, VEHICLE_RADIO_TYPE
 from .model import Status
 
 STEPS = [10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400]
+SPARK_POINTS = 72           # a card's sparkline
 
 
 def pick_step(span: float, min_step: float = 10, max_points: int = 600) -> int:
@@ -95,16 +96,27 @@ class History:
         return c.id, type_spec(c.type).headline[0]
 
     async def sparklines(self, group_ids: list[str], start: float, end: float) -> dict:
-        step = pick_step(end - start, 10, max_points=72)
-
-        async def one(gid):
-            h = self.headline_of(gid)
+        """Each group's card sparkline. 1.7.0: one query per metric for all the groups that show it (about 6 at
+        Mendon), not one per group (49) - with many viewers the per-group queries were most of the server's work."""
+        step = pick_step(end - start, 10, max_points=SPARK_POINTS)
+        heads = {gid: self.headline_of(gid) for gid in group_ids}
+        by_metric: dict[str, list[str]] = {}
+        for h in heads.values():
+            if h and h[0] not in by_metric.setdefault(h[1], []):
+                by_metric[h[1]].append(h[0])
+        metrics = list(by_metric)
+        found = await asyncio.gather(*(self.tsdb.query_range_many(m, by_metric[m], start, end, step, "avg")
+                                       for m in metrics))
+        points = dict(zip(metrics, found))
+        out: dict = {}
+        for gid, h in heads.items():
             if not h:
-                return gid, None
+                out[gid] = None
+                continue
             cid, m = h
-            res = await self.tsdb.query_range(m, {"comp": cid}, start, end, step, "avg")
-            return gid, {"comp": cid, "metric": m, "points": [[t, round(v, 3)] for t, v in (res[0]["points"] if res else [])]}
-        return dict(await asyncio.gather(*(one(g) for g in group_ids)))
+            out[gid] = {"comp": cid, "metric": m,
+                        "points": [[t, round(v, 3)] for t, v in points[m].get(cid, [])]}
+        return out
 
     # -- vehicle path ---------------------------------------------------------
     def path(self, vehicle_id: str) -> list[dict]:

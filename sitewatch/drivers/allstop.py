@@ -160,12 +160,38 @@ class AllStopReader:
         self.client_id = self.client_id or client_id()
         self.stop.not_read("connecting")
         sub = Subscriber(self.host, self.mqtt_port, TOPIC, self.client_id, login[0], login[1],
-                         self._on_message, self.stop.link)
+                         self._on_message, self._on_link)
         self._sub_task = asyncio.get_running_loop().create_task(sub.run(), name=f"allstop-mqtt-{self.comp.id}")
+
+    @property
+    def _source(self) -> str:
+        return f"All-Stop MQTT {self.host}:{self.mqtt_port}"
+
+    def _on_link(self, why: str, up: bool) -> None:
+        """The subscriber connected / was refused / lost the broker - and 1.7.0: the read log, when it changes."""
+        from ..readlog import READS
+        self.stop.link(why, up)
+        said = (up, why)
+        if said != getattr(self, "_link_said", None) or READS.detailed:
+            self._link_said = said
+            READS.source(self._source, f"connected, subscribed to {TOPIC}" if up else f"not connected - {why}")
 
     def _on_message(self, topic: str, payload: bytes, t: float) -> None:
         if topic == TOPIC:
+            from ..readlog import READS
+            before, bad = self.stop.cmd, self.stop.bad
             self.stop.message(payload, t)
+            st = self.stop
+            if st.bad != bad:
+                READS.count(self._source, "messages that weren't an All-Stop command")
+                return
+            sender = st.sender or "?"
+            READS.count(self._source, f"{st.cmd.upper()} from {sender}")
+            if st.cmd != before:
+                READS.source(self._source, f"{(before or 'nothing yet').upper()} -> {st.cmd.upper()} from {sender}", t)
+            else:
+                READS.source(self._source, f"{st.cmd.upper()} from {sender}, clock offset {st.offset_ms} ms", t,
+                             every=True)
 
     def set_host(self, host: str) -> None:
         """The card's address changed (runtime.swap_inventory): the next read connects there."""

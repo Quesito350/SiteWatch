@@ -82,6 +82,8 @@ def excerpt(rt, rid: str, page: str, browser: dict, entries: list[str], now: flo
     h = rt.health()
     head = [
         f"{TOOL_NAME} {__version__} - site {rt.inv.site.id} ({rt.inv.site.name}) - report {rid}",
+        f"Full logs: problem report {rid} (Admin → Report a problem → Kept reports) - its zip has what {TOOL_NAME} "
+        f"read in the last 2 hours",
         f"Made: {dt.datetime.fromtimestamp(now, tz):%Y-%m-%d %H:%M %Z} - page {page or '(unknown)'}",
         f"Health ok: {h.get('ok')} - dead tasks: {', '.join(h.get('dead_tasks') or []) or 'none'} - "
         f"uptime {h.get('uptime_s', 0) / 3600:.1f} h - mode {rt.mode}",

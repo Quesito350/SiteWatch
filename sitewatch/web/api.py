@@ -3,6 +3,7 @@ problem (0.10.0); admin changes are in admin.py."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -19,13 +20,23 @@ from ..maptiles import choice as maptile_choice, tiles_for
 from ..model import STATUS_NAMES, Info
 from ..report import as_html, as_text, report_from_runtime
 from ..runtime import TRACK_S
+from .shared import round_range
 
 router = APIRouter(prefix="/api")
 MAX_SPAN = 32 * 86400
+SHARE_S = 10.0              # 1.7.0: how long a shared answer is kept, and the rounding of its times (web/shared.py)
 
 
 def rt(request: Request):
     return request.app.state.rt
+
+
+def _share_window(start: float, end: float) -> tuple[float, float, float]:
+    """The times of a shared answer: start down and end up to whole SHARE_S, plus the end to build with
+    (never after now). Rounding the end up keeps the newest events in the answer."""
+    s = float(int(start // SHARE_S) * SHARE_S)
+    e = float(-int(-end // SHARE_S) * SHARE_S)
+    return s, e, min(e, time.time())
 
 
 def _range(frm: float | None, to: float | None, default_span: float = 3600) -> tuple[float, float]:
@@ -101,13 +112,17 @@ async def mobius_vehicles(request: Request):
 async def vcu_settings(request: Request):
     """1.3.0: each VCU's settings as Mobius has them (subsystem ID, DKS, All-Stop broker, base E-stop) and the
     clashes - the Vehicles page's VCU settings check. Live mode with the map's `vcu_setting` values."""
-    fleet = rt(request).fleet
+    r = rt(request)
+    fleet = r.fleet
     if fleet is None or not fleet.settings.enabled:
         return {"enabled": False, "vcus": [], "clashes": []}
-    out = fleet.settings.public()
-    for v in out["vcus"]:
-        v["group"] = fleet.vehicle_of(v["vehicle"])
-    return out
+
+    async def build():
+        out = fleet.settings.public()
+        for v in out["vcus"]:
+            v["group"] = fleet.vehicle_of(v["vehicle"])
+        return out
+    return await r.shared.get(("vcu-settings",), SHARE_S, build)
 
 
 @router.get("/firmware")
@@ -115,7 +130,10 @@ async def firmware_list(request: Request):
     """1.6.0: each device's firmware, per type and version (firmware.py) - the Infrastructure tab's Firmware panel."""
     from ..firmware import table
     r = rt(request)
-    return table(r.inv, r.pipeline.state, r.pipeline.unchecked)
+
+    async def build():
+        return table(r.inv, r.pipeline.state, r.pipeline.unchecked)
+    return await r.shared.get(("firmware", r.pipeline.version), SHARE_S, build)
 
 
 @router.get("/meta")
@@ -256,33 +274,51 @@ async def charts(request: Request, comp_id: str, frm: float | None = Query(None,
     r = rt(request)
     if comp_id not in r.inv.comps:
         raise HTTPException(404, "unknown component")
+    from ..catalog import type_spec
+    from ..history import pick_step
     start, end = _range(frm, to)
-    return await r.history.charts(comp_id, start, end, primary, [k for k in keys.split(",") if k] or None)
+    step = pick_step(end - start, type_spec(r.inv.comps[comp_id].type).interval)
+    start, end = round_range(start, end, step)          # 1.7.0: shared by every viewer of this chart
+    want = tuple(k for k in keys.split(",") if k)
+    return await r.shared.get(("charts", comp_id, start, end, primary, want), max(SHARE_S, step),
+                              lambda: r.history.charts(comp_id, start, end, primary, list(want) or None))
 
 
 @router.get("/history/sparklines")
 async def sparklines(request: Request, ids: str, frm: float | None = Query(None, alias="from"),
                      to: float | None = None):
     r = rt(request)
+    from ..history import SPARK_POINTS, pick_step
     groups = [g for g in _ids(r, ids) if g in r.inv.groups]
     start, end = _range(frm, to)
-    return await r.history.sparklines(groups, start, end)
+    step = pick_step(end - start, 10, max_points=SPARK_POINTS)
+    start, end = round_range(start, end, step)          # 1.7.0: every Overview asks this - one answer per step
+    return await r.shared.get(("sparklines", tuple(groups), start, end), step,
+                              lambda: r.history.sparklines(groups, start, end))
 
 
 @router.get("/history/status")
 async def status_strips(request: Request, ids: str, frm: float | None = Query(None, alias="from"),
                         to: float | None = None):
     r = rt(request)
-    start, end = _range(frm, to)
-    return r.events.intervals(_ids(r, ids), start, end, time.time())
+    want = tuple(_ids(r, ids))
+    start, end, upto = _share_window(*_range(frm, to))
+
+    async def build():
+        return r.events.intervals(list(want), start, upto, time.time())
+    return await r.shared.get(("status", want, start, end, r.events.changed), SHARE_S, build)
 
 
 @router.get("/availability")
 async def availability(request: Request, ids: str, frm: float | None = Query(None, alias="from"),
                        to: float | None = None):
     r = rt(request)
-    start, end = _range(frm, to)
-    return r.events.availability(_ids(r, ids), start, end, time.time())
+    want = tuple(_ids(r, ids))
+    start, end, upto = _share_window(*_range(frm, to))
+
+    async def build():
+        return r.events.availability(list(want), start, upto, time.time())
+    return await r.shared.get(("availability", want, start, end, r.events.changed), SHARE_S, build)
 
 
 @router.get("/path/{vehicle_id}")
@@ -293,8 +329,9 @@ async def path(request: Request, vehicle_id: str, frm: float | None = Query(None
         raise HTTPException(404, "unknown vehicle")
     if frm is None:
         return r.history.path(vehicle_id)
-    start, end = _range(frm, to)
-    return await r.history.path_history(vehicle_id, start, end, time.time())
+    start, end, upto = _share_window(*_range(frm, to))
+    return await r.shared.get(("path", vehicle_id, start, end, r.events.changed), SHARE_S,
+                              lambda: r.history.path_history(vehicle_id, start, upto, time.time()))
 
 
 @router.get("/events")
@@ -302,22 +339,26 @@ async def events(request: Request, frm: float | None = Query(None, alias="from")
                  node: str = "", min_status: int = 0, suppressed: bool = False, limit: int = 300,
                  kinds: str = "", info: bool = False, system: bool = False):
     r = rt(request)
-    start, end = _range(frm, to, default_span=86400)
+    start, end, upto = _share_window(*_range(frm, to, default_span=86400))
     ids = None
     if node:
         if node not in r.pipeline.state:
             raise HTTPException(404, "unknown id")
         ids = [node] + ([c.id for c in r.inv.groups[node].components] if node in r.inv.groups else [])
     limit = max(1, min(limit, 2000))
-    rows = [] if kinds == "system" else r.events.events(start, end, ids, min_status, suppressed,
-                                                        tuple(k for k in kinds.split(",") if k) or None, limit)
-    if info:                                   # address / firmware changes, merged in time order
-        rows = sorted(rows + r.events.info_events(start, end, ids, limit), key=lambda x: -x["ts"])[:limit]
-    if system and not ids:                     # updates, morning reports, admin sign-ins
-        rows = sorted(rows + r.events.system_events(start, end, limit), key=lambda x: -x["ts"])[:limit]
-    for row in rows:
-        row.update(_nav(r, row["node"]))
-    return rows
+
+    async def build():
+        rows = [] if kinds == "system" else r.events.events(start, upto, ids, min_status, suppressed,
+                                                            tuple(k for k in kinds.split(",") if k) or None, limit)
+        if info:                                   # address / firmware changes, merged in time order
+            rows = sorted(rows + r.events.info_events(start, upto, ids, limit), key=lambda x: -x["ts"])[:limit]
+        if system and not ids:                     # updates, morning reports, admin sign-ins
+            rows = sorted(rows + r.events.system_events(start, upto, limit), key=lambda x: -x["ts"])[:limit]
+        for row in rows:
+            row.update(_nav(r, row["node"]))
+        return rows
+    key = ("events", start, end, node, min_status, suppressed, limit, kinds, info, system, r.events.changed)
+    return await r.shared.get(key, SHARE_S, build)
 
 
 class FaultIn(BaseModel):
@@ -395,7 +436,10 @@ async def report_problem(request: Request, body: ProblemIn):
     rid = pt.new_id(now, ZoneInfo(r.inv.site.timezone))
     ring = logbuffer.install()
     browser = body.browser if isinstance(body.browser, dict) else {}
-    name, data = problem_report.build(r, who, f"[{priority}] {text}", browser, secret_list(r), ring.text(), now=now)
+    from ..readlog import READS
+    reads = await asyncio.to_thread(READS.text, now - problem_report.READS_HOURS * 3600)
+    name, data = problem_report.build(r, who, f"[{priority}] {text}", browser, secret_list(r), ring.text(), now=now,
+                                      reads=reads)
     first = text.splitlines()[0][:120]
     r.problem_reports.save(rid, data, {"t": now, "by": who, "first": first, "priority": priority, "file": name})
     if r.events is not None:

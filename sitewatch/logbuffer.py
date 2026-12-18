@@ -2,7 +2,7 @@
 log keeps everything; this is only so a report can carry the recent part without a shell.
 
 0.10.0: the log is also written to data/logs/sitewatch.log (2 MB x 3, rotating) so it survives a
-restart or an update; Admin → Download the log gives the newest LOG_DOWNLOAD_MAX of it, masked.
+restart or an update; Admin → Logs → Download the logs (1.7.0, a zip) has the newest LOG_DOWNLOAD_MAX of it, masked.
 """
 
 from __future__ import annotations

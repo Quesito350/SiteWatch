@@ -5,6 +5,7 @@ __pycache__/
 *.zip
 *.sha256
 tools/vm/
+tools/logs/
 sites/
 data/
 *.db

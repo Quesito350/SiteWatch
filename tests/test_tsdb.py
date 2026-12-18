@@ -52,7 +52,7 @@ def test_victoria_queries_and_parsing():
 
     async def go():
         vm = VictoriaTSDB("http://vm:8428")
-        vm.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        vm.client = vm.writer = httpx.AsyncClient(transport=httpx.MockTransport(handler))     # 1.7.0: two clients
         vm.write([("ping_rtt_ms", {"comp": "a"}, 1.0, 1.0)])
         await vm.flush()
         res = await vm.query_range("ping_rtt_ms", {"comp": "a"}, 0, 200, 10, "max")
@@ -71,7 +71,7 @@ def test_victoria_queries_and_parsing():
 def test_victoria_write_failure_keeps_buffer():
     async def go():
         vm = VictoriaTSDB("http://vm:8428")
-        vm.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+        vm.client = vm.writer = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
         vm.write([("x", {}, 1.0, 1.0)])
         await vm.flush()
         await vm.client.aclose()
