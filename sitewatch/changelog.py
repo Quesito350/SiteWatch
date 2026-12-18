@@ -7,6 +7,12 @@ sitewatch.__version__ - release.py refuses to package otherwise).
 """
 
 CHANGES = [
+    ("1.7.1", "2026-12-18", [
+        "A device that answers but can't be read (for example a Rajant without its SNMP login) stays Warning "
+        "instead of going OK and back to Warning every few seconds - it turns Warning once, 5 minutes after its first "
+        "failed read, and OK once it can be read again, so Events has one line each way and its status history is one "
+        "Warning bar instead of stripes.",
+    ]),
     ("1.7.0", "2026-12-18", [
         "Many people can watch at once: the Overview's charts are worked out once and shared by everyone looking at "
         "the same thing (one history query per kind of chart instead of one per card), live updates are built once "

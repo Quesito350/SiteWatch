@@ -1,9 +1,12 @@
 """One live poller per device: ping + ports (reach.py) and its reader (readers.py), in one result -
 the pipeline takes a component's metrics from one result at a time.
 
-The reader runs at most every READ_EVERY_S; between reads its last values go out again, so a fast
+The reader runs at most every READ_EVERY_S; between reads its last outcome goes out again, so a fast
 ping (Rajant: 10 s) stays fast. A failed read on a device that answers ping is `read_ok{via}` = 0
 (Warning "Device data (snmp): Not read") with the reason in info.read_error.
+
+1.7.1: the last outcome is kept whether the read worked or failed. Before, only a good read was, so
+the checks between two failed reads carried no read_ok and the card went OK / Warning on every check.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ class DevicePoller(ReachPoller):
         super().__init__(comp, can_ping, interval)
         self.reader = reader
         self.last_read = -1e18
-        self.cached: tuple[list[Metric], dict] | None = None
+        self.outcome: tuple[list[Metric], dict] | ReadError | None = None     # the last read: its values, or why not
         if reader:
             self.timeout += 12.0
 
@@ -75,23 +78,23 @@ class DevicePoller(ReachPoller):
             return CompResult(base.comp_id, base.ts, base.reachable, metrics, info, base.error)
         if read is not None:
             self.last_read = base.ts
-            if isinstance(read, ReadError):
-                self.cached = None
-                if read.quiet:                 # 1.2.0: nothing to read there - a note, not a failed read
-                    info["reader"] = str(read)
-                    if not (self.ping_host or self.ports):    # 1.4.0: read only from a cloud that is not reached
-                        return CompResult(base.comp_id, base.ts, True, [Metric("cloud_ok", 0.0, {"via": self.reader.via})],
-                                          info)                # (Celona): Unknown, never Offline
-                    return CompResult(base.comp_id, base.ts, base.reachable, metrics, info, base.error)
-                info["read_error"] = str(read)
-                if not (self.ping_host or self.ports):    # read from a cloud (ALMS): the reader is all there is
-                    return CompResult(base.comp_id, base.ts, False, [], info, str(read))
-                metrics.append(Metric("read_ok", 0.0, {"via": self.reader.via}))
-                return CompResult(base.comp_id, base.ts, base.reachable, metrics, info, base.error)
-            self.cached = read
-        if self.cached is None:
+            self.outcome = read
+        read = self.outcome                    # 1.7.1: between reads the last outcome, good or failed
+        if read is None:
             return base
-        r_metrics, r_info = self.cached
+        if isinstance(read, ReadError):
+            if read.quiet:                     # 1.2.0: nothing to read there - a note, not a failed read
+                info["reader"] = str(read)
+                if not (self.ping_host or self.ports):    # 1.4.0: read only from a cloud that is not reached
+                    return CompResult(base.comp_id, base.ts, True, [Metric("cloud_ok", 0.0, {"via": self.reader.via})],
+                                      info)                # (Celona): Unknown, never Offline
+                return CompResult(base.comp_id, base.ts, base.reachable, metrics, info, base.error)
+            info["read_error"] = str(read)
+            if not (self.ping_host or self.ports):    # read from a cloud (ALMS): the reader is all there is
+                return CompResult(base.comp_id, base.ts, False, [], info, str(read))
+            metrics.append(Metric("read_ok", 0.0, {"via": self.reader.via}))
+            return CompResult(base.comp_id, base.ts, base.reachable, metrics, info, base.error)
+        r_metrics, r_info = read
         info.update(r_info)
         info.pop("read_error", None)
         metrics += r_metrics + [Metric("read_ok", 1.0, {"via": self.reader.via})]
